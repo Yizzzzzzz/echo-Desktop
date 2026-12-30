@@ -1,0 +1,211 @@
+<script setup lang="ts">
+defineProps<{
+  name: string;
+  size?: number;
+}>();
+</script>
+
+<template>
+  <svg
+    :width="size ?? 18"
+    :height="size ?? 18"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.9"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+  >
+    <template v-if="name === 'home'">
+      <path d="M3 10.5L12 3l9 7.5" />
+      <path d="M5.5 9.5V20a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V9.5" />
+    </template>
+    <template v-else-if="name === 'library'">
+      <path d="M9 18V5l12-2v13" />
+      <circle cx="6" cy="18" r="3" />
+      <circle cx="18" cy="16" r="3" />
+    </template>
+    <template v-else-if="name === 'search'">
+      <circle cx="11" cy="11" r="7" />
+      <path d="M20 20l-3.8-3.8" />
+    </template>
+    <template v-else-if="name === 'close' || name === 'x'">
+      <path d="M18 6L6 18M6 6l12 12" />
+    </template>
+    <template v-else-if="name === 'plus'">
+      <path d="M12 5v14M5 12h14" />
+    </template>
+    <template v-else-if="name === 'chevron-down'">
+      <path d="M6 9l6 6 6-6" />
+    </template>
+    <template v-else-if="name === 'chevron-right'">
+      <path d="M9 6l6 6-6 6" />
+    </template>
+    <template v-else-if="name === 'chevron-left'">
+      <path d="M15 6l-6 6 6 6" />
+    </template>
+    <template v-else-if="name === 'chevron-up'">
+      <path d="M18 15l-6-6-6 6" />
+    </template>
+    <template v-else-if="name === 'play'">
+      <polygon points="7 4 20 12 7 20 7 4" fill="currentColor" stroke="none" />
+    </template>
+    <template v-else-if="name === 'pause'">
+      <rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor" stroke="none" />
+      <rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor" stroke="none" />
+    </template>
+    <template v-else-if="name === 'prev'">
+      <rect x="5" y="5" width="2.4" height="14" rx="1" fill="currentColor" stroke="none" />
+      <polygon points="19 5 9 12 19 19 19 5" fill="currentColor" stroke="none" />
+    </template>
+    <template v-else-if="name === 'next'">
+      <polygon points="5 5 15 12 5 19 5 5" fill="currentColor" stroke="none" />
+      <rect x="16.6" y="5" width="2.4" height="14" rx="1" fill="currentColor" stroke="none" />
+    </template>
+    <template v-else-if="name === 'heart'">
+      <path d="M12 20.4l-1.35-1.23C5.4 14.42 2 11.34 2 7.5A4.5 4.5 0 0 1 6.5 3c1.74 0 3.41.81 4.5 2.09A6 6 0 0 1 15.5 3 4.5 4.5 0 0 1 20 7.5c0 3.84-3.4 6.92-8.65 11.67z" />
+    </template>
+    <template v-else-if="name === 'heart-filled'">
+      <path
+        d="M12 20.4l-1.35-1.23C5.4 14.42 2 11.34 2 7.5A4.5 4.5 0 0 1 6.5 3c1.74 0 3.41.81 4.5 2.09A6 6 0 0 1 15.5 3 4.5 4.5 0 0 1 20 7.5c0 3.84-3.4 6.92-8.65 11.67z"
+        fill="currentColor"
+      />
+    </template>
+    <template v-else-if="name === 'download'">
+      <path d="M12 3v12m0 0l-4-4m4 4l4-4" />
+      <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+    </template>
+    <template v-else-if="name === 'volume'">
+      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+      <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+      <path d="M18.8 5.8a9 9 0 0 1 0 12.4" />
+    </template>
+    <template v-else-if="name === 'volume-mute'">
+      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+      <path d="M22 9l-6 6M16 9l6 6" />
+    </template>
+    <template v-else-if="name === 'queue'">
+      <path d="M4 6h16M4 12h11M4 18h8" />
+      <path d="M17 14l4 3-4 3v-6z" fill="currentColor" stroke="none" />
+    </template>
+    <template v-else-if="name === 'lyrics'">
+      <rect x="3" y="4" width="18" height="16" rx="3" />
+      <path d="M7 9h10M7 13h7M7 17h4" />
+    </template>
+    <template v-else-if="name === 'repeat'">
+      <path d="M17 2l4 4-4 4" />
+      <path d="M3 11V9a4 4 0 0 1 4-4h14" />
+      <path d="M7 22l-4-4 4-4" />
+      <path d="M21 13v2a4 4 0 0 1-4 4H3" />
+    </template>
+    <template v-else-if="name === 'repeat-one'">
+      <path d="M17 2l4 4-4 4" />
+      <path d="M3 11V9a4 4 0 0 1 4-4h14" />
+      <path d="M7 22l-4-4 4-4" />
+      <path d="M21 13v2a4 4 0 0 1-4 4H3" />
+      <path d="M12 9v6m-1.5-4.5L12 9" />
+    </template>
+    <template v-else-if="name === 'shuffle'">
+      <path d="M16 3h5v5" />
+      <path d="M4 20L21 3" />
+      <path d="M21 16v5h-5" />
+      <path d="M15 15l6 6" />
+      <path d="M4 4l5 5" />
+    </template>
+    <template v-else-if="name === 'settings'">
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+    </template>
+    <template v-else-if="name === 'stats'">
+      <path d="M5 20V11M12 20V4M19 20v-7" />
+    </template>
+    <template v-else-if="name === 'together'">
+      <path d="M16 11a4 4 0 1 0-8 0" />
+      <circle cx="8" cy="7" r="3" />
+      <circle cx="16.5" cy="8.5" r="2.5" />
+      <path d="M3 20a5 5 0 0 1 10 0" />
+      <path d="M14 20a4 4 0 0 1 7 0" />
+    </template>
+    <template v-else-if="name === 'sidebar'">
+      <rect x="3" y="4" width="18" height="16" rx="2.5" />
+      <path d="M9 4v16" />
+    </template>
+    <template v-else-if="name === 'user'">
+      <circle cx="12" cy="8" r="4" />
+      <path d="M4 20a8 8 0 0 1 16 0" />
+    </template>
+    <template v-else-if="name === 'playlist'">
+      <path d="M4 7h12M4 12h12M4 17h8" />
+      <circle cx="18" cy="17" r="2.5" />
+      <path d="M20.5 17V9" />
+    </template>
+    <template v-else-if="name === 'playlist-add'">
+      <path d="M4 7h12M4 12h10M4 17h7" />
+      <path d="M18 13v8M14 17h8" />
+    </template>
+    <template v-else-if="name === 'clock'">
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3.5 2" />
+    </template>
+    <template v-else-if="name === 'refresh'">
+      <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+      <path d="M21 3v6h-6" />
+    </template>
+    <template v-else-if="name === 'locate'">
+      <circle cx="12" cy="12" r="6" />
+      <circle cx="12" cy="12" r="2" fill="currentColor" stroke="none" />
+      <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
+    </template>
+    <template v-else-if="name === 'trash'">
+      <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" />
+    </template>
+    <template v-else-if="name === 'qr'">
+      <rect x="3" y="3" width="7" height="7" rx="1" />
+      <rect x="14" y="3" width="7" height="7" rx="1" />
+      <rect x="3" y="14" width="7" height="7" rx="1" />
+      <path d="M14 14h3v3h-3zM18 18h3v3h-3zM14 20h2" />
+    </template>
+    <template v-else-if="name === 'radio'">
+      <circle cx="12" cy="12" r="2" />
+      <path d="M16.24 7.76a6 6 0 0 1 0 8.48M7.76 16.24a6 6 0 0 1 0-8.48" />
+      <path d="M19.07 4.93a10 10 0 0 1 0 14.14M4.93 19.07a10 10 0 0 1 0-14.14" />
+    </template>
+    <template v-else-if="name === 'copy'">
+      <rect x="9" y="9" width="12" height="12" rx="2" />
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+    </template>
+    <template v-else-if="name === 'check'">
+      <path d="M5 12.5l4.5 4.5L19 7.5" />
+    </template>
+    <template v-else-if="name === 'alert'">
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 8v4M12 16h.01" />
+    </template>
+    <template v-else-if="name === 'sort'">
+      <path d="M7 4v16M7 4l-3 3M7 4l3 3M17 20V4M17 20l-3-3M17 20l3-3" />
+    </template>
+    <template v-else-if="name === 'loader'">
+      <path d="M12 3a9 9 0 1 0 9 9" />
+    </template>
+    <template v-else-if="name === 'edit'">
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+    </template>
+    <template v-else-if="name === 'code'">
+      <path d="M16 18l6-6-6-6M8 6l-6 6 6 6" />
+    </template>
+    <template v-else-if="name === 'waveform'">
+      <path d="M4 12v2M8 8v8M12 4v16M16 9v6M20 11v2" />
+    </template>
+    <template v-else-if="name === 'palette'">
+      <circle cx="12" cy="12" r="9" />
+      <circle cx="9" cy="10" r="1.2" fill="currentColor" stroke="none" />
+      <circle cx="12" cy="7.8" r="1.2" fill="currentColor" stroke="none" />
+      <circle cx="15.2" cy="10" r="1.2" fill="currentColor" stroke="none" />
+    </template>
+    <template v-else>
+      <circle cx="12" cy="12" r="8" />
+    </template>
+  </svg>
+</template>
