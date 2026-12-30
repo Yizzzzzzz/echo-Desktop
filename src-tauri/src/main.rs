@@ -55,8 +55,9 @@ async fn open_stream(relay: tauri::State<'_,Relay>, url: String, headers: Fields
 }
 
 #[tauri::command]
-async fn release_stream(relay: tauri::State<'_,Relay>, url: String) {
+async fn release_stream(relay: tauri::State<'_,Relay>, url: String) -> Result<(),String> {
     if let Some(id) = url.rsplit('/').next() {relay.streams.lock().await.remove(id);}
+    Ok(())
 }
 
 fn filename(input: &str) -> Result<(String,String),String> {
