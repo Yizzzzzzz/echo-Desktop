@@ -9,7 +9,7 @@
 import QRCode from 'qrcode';
 import { onBeforeUnmount, ref, watch } from 'vue';
 import { startQrLogin, type PlatformId } from '../../core';
-import { appStore, refreshAccounts, savePlatformAccount, showToast } from '../state/appStore';
+import { appStore, savePlatformAccount, showToast } from '../state/appStore';
 import { getPlatformLabel, getQrScanAppHint, toChineseError } from '../utils/format';
 import Icons from './Icons.vue';
 
@@ -84,7 +84,7 @@ async function beginLogin(platform: PlatformId): Promise<void> {
         try {
           const res = await session.poll();
           if (token !== sessionToken) return;
-          consecutiveErrors.value = 0;
+          if (res.status !== 'error') consecutiveErrors.value = 0;
 
           if (res.status === 'waiting') {
             status.value = 'waiting';
@@ -95,13 +95,24 @@ async function beginLogin(platform: PlatformId): Promise<void> {
             statusText.value = res.message || '已扫码，请在手机上确认登录';
             scheduleNext(1600);
           } else if (res.status === 'success') {
-            status.value = 'success';
-            statusText.value = '登录成功！正在保存凭据…';
-            if (res.account) {
-              savePlatformAccount(res.account);
-            } else {
-              refreshAccounts();
+            if (!res.account?.cookie) {
+              status.value = 'error';
+              statusText.value = '登录未完成';
+              errorText.value = '服务端返回成功但未返回账号凭据，请重新扫码';
+              stopPolling();
+              return;
             }
+            try {
+              savePlatformAccount(res.account);
+            } catch (err) {
+              status.value = 'error';
+              statusText.value = '保存登录凭据失败';
+              errorText.value = toChineseError(err, '凭据保存失败，请重试');
+              stopPolling();
+              return;
+            }
+            status.value = 'success';
+            statusText.value = '登录成功！凭据已保存';
             showToast(`${getPlatformLabel(platform)}登录成功`, 'success');
             window.setTimeout(() => {
               if (token === sessionToken) closeModal();
@@ -111,10 +122,17 @@ async function beginLogin(platform: PlatformId): Promise<void> {
             statusText.value = res.message || '二维码已过期，请点击刷新';
             stopPolling();
           } else {
-            status.value = 'error';
-            statusText.value = '扫码登录失败';
-            errorText.value = res.message || '服务端返回未知错误，请重试';
-            stopPolling();
+            // core poll 把网络异常也折叠成 status:'error'，瞬时失败应重试而非直接判死
+            consecutiveErrors.value += 1;
+            if (consecutiveErrors.value >= 5) {
+              status.value = 'error';
+              statusText.value = '扫码登录失败';
+              errorText.value = res.message || '服务端返回未知错误，请重试';
+              stopPolling();
+            } else {
+              errorText.value = `网络波动（第 ${consecutiveErrors.value} 次重试）：${res.message || '轮询异常'}`;
+              scheduleNext(3000);
+            }
           }
         } catch (err) {
           if (token !== sessionToken) return;

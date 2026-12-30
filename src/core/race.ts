@@ -1,5 +1,12 @@
 import type { Track, ResolvedAudio } from './types'
 
+// A candidate eliminated only because it is a preview/trial clip. Distinct
+// from ordinary failure: it must not enter the cross-platform negative
+// cache, and the race may rerun excluding it (iOS PlaybackAttemptLedger).
+export class PreviewOnlyError extends Error {
+  constructor(message = '音频仅提供试听', readonly url?: string) { super(message); this.name = 'PreviewOnlyError' }
+}
+export const maxPreviewRetryRounds = 2
 export function preview(expected = 0, actual = 0) {
   return expected >= 60 && actual > 0 && actual < expected * .6
 }

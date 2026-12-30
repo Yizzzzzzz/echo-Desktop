@@ -378,8 +378,8 @@ function confirmDeletePlaylist(id: string, name: string): void {
             <button
               type="button"
               class="btn-icon"
-              :disabled="isXimalayaPlatform(track.platform)"
-              :title="isXimalayaPlatform(track.platform) ? '喜马拉雅节目禁止下载' : '下载'"
+              v-if="!isXimalayaPlatform(track.platform)"
+              title="下载"
               @click="startDownloadTrack(track)"
             >
               <Icons name="download" :size="15" />
@@ -433,7 +433,7 @@ function confirmDeletePlaylist(id: string, name: string): void {
             }}
           </span>
           <button
-            v-if="rec.status === 'error'"
+            v-if="rec.status === 'error' && !isXimalayaPlatform(rec.track.platform)"
             type="button"
             class="btn btn-outline btn-sm"
             @click="startDownloadTrack(rec.track)"

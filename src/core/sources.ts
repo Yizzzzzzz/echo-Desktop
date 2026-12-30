@@ -170,7 +170,11 @@ function acquire(isCross: boolean, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
     signal.throwIfAborted()
     const queue = isCross ? cross : regular
-    const cancel = () => { queue.splice(queue.indexOf(start), 1); reject(signal.reason) }
+    const cancel = () => {
+      const index = queue.indexOf(start)
+      if (index >= 0) queue.splice(index, 1)
+      reject(signal.reason)
+    }
     const start = () => { signal.removeEventListener('abort', cancel); resolve() }
     signal.addEventListener('abort', cancel, { once: true })
     queue.push(start)
@@ -191,16 +195,24 @@ export async function scriptAudio(s: SourceScript, t: Track, quality: string, si
   }
 }
 export function applyProbes(items: SourceScript[], results: Map<string, Probe>) {
-  const allTimeout = items.every(s => results.get(s.id)?.status === 'timeout')
+  // Anti-mass-disable (iOS LxProbeDecision): auto-disabling failures is only
+  // allowed when at least one source probed available and will end up enabled
+  // (already enabled, or auto-disabled and about to recover). Offline / DNS
+  // failures report 'unavailable', not 'timeout', so an all-failed round of any
+  // mix — or one whose only available source was manually switched off — must
+  // preserve every enabled flag and the existing order.
+  const manualOff = (s: SourceScript) => !s.enabled && !s.autoDisabled
+  const hasUsableEnabled = items.some(s => results.get(s.id)?.status === 'available' && !manualOff(s))
   const updated = items.map(s => {
     const probe = results.get(s.id)
     if (!probe) return s
-    if (allTimeout || (!s.enabled && !s.autoDisabled)) return { ...s, probe }
+    if (!hasUsableEnabled || manualOff(s)) return { ...s, probe }
     const enabled = probe.status === 'available'
     return { ...s, probe, enabled, autoDisabled: !enabled }
   })
+  if (!hasUsableEnabled) return updated
   const score = (s: SourceScript) => s.probe?.status === 'available' ? s.probe.elapsedMs : Infinity
-  return allTimeout ? updated : updated.sort((a, b) => score(a) - score(b))
+  return updated.sort((a, b) => score(a) - score(b))
 }
 async function probeAll() {
   const items = listSources(), results = new Map<string, Probe>()

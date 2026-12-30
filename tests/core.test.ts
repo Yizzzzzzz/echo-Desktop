@@ -1,5 +1,6 @@
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
+import vm from 'node:vm'
 import { applyProbes, directories, musicInfo } from '../src/core/sources'
 import { parseLyrics } from '../src/core/lyrics'
 import { xmAudio, xmSign } from '../src/core/ximalaya'
@@ -132,6 +133,23 @@ test('manual off, automatic recovery, stable latency order and all-timeout prote
   assert.deepEqual(r.map(s => [s.id, s.enabled]), [['d', true], ['a', false], ['b', true], ['c', false]])
   assert.deepEqual(applyProbes(items, new Map(items.map(s => [s.id, timeout]))).map(x => x.enabled), [false, false, true, true])
 })
+test('offline probe round (unavailable/mixed, or only manual-off available) disables nothing', () => {
+  const items = ['a', 'b', 'c', 'd'].map((id, i) => ({ id, name: id, text: '', origin: '', enabled: i > 1, autoDisabled: i === 1 }))
+  const ready: Probe = { status: 'available', elapsedMs: 5, platforms: ['KG'] }
+  const timeout: Probe = { ...ready, status: 'timeout' }
+  const unavailable: Probe = { ...ready, status: 'unavailable' }
+  const switches = (r: ReturnType<typeof applyProbes>) => r.map(s => [s.id, s.enabled, s.autoDisabled])
+  const preserved = [['a', false, false], ['b', false, true], ['c', true, false], ['d', true, false]]
+  // Offline / DNS failure: every script reports unavailable, not timeout.
+  assert.deepEqual(switches(applyProbes(items, new Map(items.map(s => [s.id, unavailable])))), preserved)
+  // One unavailable among timeouts must not unlock mass-disable either.
+  assert.deepEqual(switches(applyProbes(items, new Map([['a', timeout], ['b', unavailable], ['c', timeout], ['d', timeout]]))), preserved)
+  // The only available source was manually switched off: keep the rest enabled.
+  assert.deepEqual(switches(applyProbes(items, new Map([['a', ready], ['b', timeout], ['c', unavailable], ['d', timeout]]))), preserved)
+  // With a usable enabled source, failures are still auto-disabled.
+  const r = applyProbes(items, new Map([['a', unavailable], ['b', ready], ['c', unavailable], ['d', timeout]]))
+  assert.deepEqual(r.map(s => [s.id, s.enabled]), [['b', true], ['a', false], ['c', false], ['d', false]])
+})
 test('matching rejects singer mismatch and duration drift, prefers exact versions', () => {
   const rows = ranked(track, [{ ...track, title: '测试 (Live)' }, { ...track, artist: '丙' }, { ...track, durationSec: 211 }, track])
   assert.deepEqual(rows.map(x => x.exact), [true, false])
@@ -250,6 +268,60 @@ test('LX worker handshake, form request, JSON callback, quality fallback and tri
       await assert.rejects(scriptAudio(s, track, '320k', signal), /完整音频/)
     })
   } finally { deleteSources([s.id]) }
+})
+
+test('LX classic-worker session: sloppy mode, inited-then-throw, pendingStart, buffer utf8/hex', async () => {
+  const { startLxScript } = await import('../src/core/lx.worker')
+  // Run the nested classic-worker code in a vm context, bridging postMessage.
+  const run = (text: string, musicInfo?: Record<string, unknown>) => new Promise<Record<string, any>>((resolve, reject) => {
+    const timer = setTimeout(() => reject(Error('LX session timed out')), 2000)
+    startLxScript({ text, metadata: { name: 'fixture' }, musicInfo, quality: '128k' }, {
+      send: msg => { if (msg.tag === 'done' || msg.tag === 'failure') { clearTimeout(timer); resolve(msg) } },
+      http: (_url, _options, cb) => { cb(null, { statusCode: 200, headers: {}, body: {} }, {}); return () => { } },
+      spawn: code => {
+        let onMessage: (msg: any) => void = () => { }
+        const listeners: Array<(e: any) => void> = []
+        const sandbox: Record<string, any> = {
+          console, setTimeout, clearTimeout, queueMicrotask, TextEncoder, TextDecoder, atob, btoa,
+          postMessage: (msg: any) => queueMicrotask(() => onMessage(msg)),
+          addEventListener: (_type: string, cb: (e: any) => void) => listeners.push(cb)
+        }
+        sandbox.globalThis = sandbox
+        sandbox.self = sandbox
+        vm.createContext(sandbox)
+        queueMicrotask(() => vm.runInContext(code, sandbox))
+        return {
+          postMessage: msg => queueMicrotask(() => listeners.forEach(cb => cb({ data: msg }))),
+          terminate: () => { },
+          onMessage: cb => { onMessage = cb },
+          onError: () => { }
+        }
+      }
+    })
+  })
+  // Inited followed by a top-level throw must not fake a successful probe.
+  const crashed = await run(`lx.send('inited', { sources: { wy: {} } }); throw Error('boom')`)
+  assert.equal(crashed.tag, 'failure')
+  assert.match(crashed.message, /boom/)
+  // Async inited after top-level completion still completes the probe.
+  const probed = await run(`setTimeout(() => lx.send('inited', { sources: { wy: { qualitys: ['128k'] } } }), 5)`)
+  assert.deepEqual(probed, { tag: 'done', platforms: ['wy'] })
+  // Sloppy-mode undeclared assignment, handler registered asynchronously after
+  // inited (pendingStart), and UTF-8/hex buffer round-trips.
+  const resolved = await run(`
+    undeclared = [
+      lx.utils.buffer.bufToString('中文', 'base64'),
+      lx.utils.buffer.bufToString('ab', 'hex'),
+      lx.utils.buffer.from('5Lit5paH', 'base64'),
+      lx.utils.buffer.from('e4b8ade69687', 'hex'),
+      lx.utils.crypto.md5('abc')
+    ].join(':')
+    lx.send('inited', { sources: { wy: { qualitys: ['128k'] } } })
+    setTimeout(() => lx.on('request', () => ({ url: 'https://example.org/' + undeclared })), 5)
+  `, { source: 'wy', songmid: '1' })
+  assert.equal(resolved.tag, 'done')
+  assert.equal(resolved.result.url,
+    'https://example.org/5Lit5paH:6162:中文:中文:900150983cd24fb0d6963f7d28e17f72')
 })
 
 test('YouTube Music bootstrap, POST search and unsigned audio response', async () => {

@@ -40,6 +40,10 @@ const modeMeta = computed(() => {
 function cycleMode(): void {
   const next = modeMeta.value.next;
   player.setMode(next);
+  if (player.state.mode !== next) {
+    showToast('一起听听众无权切换播放模式', 'error');
+    return;
+  }
   const labelMap = {
     sequence: '顺序播放',
     shuffle: '随机播放',
@@ -260,10 +264,11 @@ function openNowPlaying(focusLyrics = false): void {
         </button>
 
         <button
+          v-if="!isXimalaya"
           type="button"
           class="btn-icon"
-          :disabled="!current || isXimalaya"
-          :title="isXimalaya ? '喜马拉雅节目不支持下载与缓存' : '下载当前曲目'"
+          :disabled="!current"
+          title="下载当前曲目"
           @click="current && startDownloadTrack(current)"
         >
           <Icons name="download" :size="17" />

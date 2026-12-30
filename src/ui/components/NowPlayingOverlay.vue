@@ -179,9 +179,18 @@ function handleSeek(sec: number): void {
 async function inspectAudioSource(): Promise<void> {
   const track = current.value;
   if (!track || probingSource.value) return;
+  // 正在播放时直接读 player 已解析的音源，不再额外竞速解析冒充「当前音源」
+  const playing = player.resolved;
+  if (playing) {
+    const ext = playing.extension ? ` · ${playing.extension.toUpperCase()}` : '';
+    resolvedSourceHint.value = `${playing.sourceName}${ext}`;
+    showToast(`当前播放音源：${resolvedSourceHint.value}`, 'success');
+    return;
+  }
   probingSource.value = true;
   try {
-    const resolved = await resolveTrack(track, appStore.settings.audioQuality);
+    const qualityMap = { standard: '128k', high: '320k', 'very-high': '320k', lossless: 'flac' } as const;
+    const resolved = await resolveTrack(track, qualityMap[appStore.settings.audioQuality]);
     const ext = resolved.extension ? ` · ${resolved.extension.toUpperCase()}` : '';
     resolvedSourceHint.value = `${resolved.sourceName}${ext}`;
     showToast(`当前可用音源：${resolvedSourceHint.value}`, 'success');
@@ -334,14 +343,14 @@ watch(
             </button>
 
             <button
+              v-if="!isXimalaya"
               type="button"
               class="np-action-pill"
-              :disabled="isXimalaya"
-              :title="isXimalaya ? '喜马拉雅节目禁止下载与音频缓存' : '下载到本地'"
+              title="下载到本地"
               @click="startDownloadTrack(current)"
             >
               <Icons name="download" :size="16" />
-              <span>{{ isXimalaya ? '禁止下载' : '下载' }}</span>
+              <span>下载</span>
             </button>
           </div>
         </div>

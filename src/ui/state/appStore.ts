@@ -10,7 +10,6 @@ import {
   loadJSON,
   player,
   probeSources,
-  recordPlay,
   removeAccount,
   restoreDefaultSources,
   saveAccount,
@@ -156,7 +155,7 @@ const DEFAULT_SETTINGS: PersistedSettings = {
   ximalayaResumeEnabled: true,
   sidebarCollapsed: false,
   playlistsExpanded: true,
-  togetherServer: 'wss://echo-together.example.com',
+  togetherServer: '',
   togetherNickname: '',
 };
 
@@ -164,7 +163,6 @@ let toastSeq = 1;
 let togetherLogSeq = 1;
 let initialized = false;
 let togetherConn: { send: (e: any) => void; close: () => void } | null = null;
-let suppressTogetherBroadcast = false;
 let lastTrackedPosition = 0;
 let pendingResumeSeek: { trackKey: string; sec: number } | null = null;
 
@@ -230,6 +228,7 @@ export const appStore = reactive({
     room: '',
     nickname: '',
     allowListenerControl: true,
+    joinSecret: '',
     members: [] as TogetherMember[],
     error: '',
     notice: '',
@@ -423,8 +422,9 @@ export async function handleProbeSources(): Promise<void> {
     const updated = await probeSources();
     appStore.sources = [...updated];
     const enabledCount = updated.filter((s) => s.enabled).length;
-    appStore.sourcesNotice = `探活完成：已启用 ${enabledCount} / 共 ${updated.length} 个音源（超时自动关闭，可用自动开启）`;
-    showToast(appStore.sourcesNotice, 'success');
+    const availableCount = updated.filter((s) => s.probe?.status === 'available').length;
+    appStore.sourcesNotice = `探活完成：可用 ${availableCount} 个，已启用 ${enabledCount} / 共 ${updated.length} 个音源（可用自动开启、不可用自动关闭；手动停用与全部超时时保持原状态）`;
+    showToast(appStore.sourcesNotice, availableCount > 0 ? 'success' : 'error');
   } catch (err) {
     const msg = `一键探活失败：${toChineseError(err)}`;
     appStore.sourcesNotice = msg;
@@ -756,17 +756,24 @@ export function connectTogetherRoom(opts: {
   name: string;
   role: 'host' | 'listener';
 }): void {
-  const server = opts.server.trim();
-  const room = opts.room.trim().toUpperCase();
+  // core 契约：room 为空 = 创建房间（房主）；room 非空 = 加入该房间；
+  // room 也可以是 echo://listen-together/join?... 邀请链接，由 core 解析
+  // roomId/baseUrl/secret，UI 不得改写（尤其不能大写化 secret）。
+  const rawRoom = opts.room.trim();
+  const isInvite = /^echo(?:-debug)?:\/\/listen-together\//i.test(rawRoom);
+  const room = isInvite ? rawRoom : rawRoom.toUpperCase();
+  // server 留空时 core 使用内置默认一起听服务器；旧版占位 example.com 视为留空
+  let server = opts.server.trim();
+  if (/example\.com/i.test(server)) server = '';
   const name = opts.name.trim() || 'Echo听友';
 
-  if (!server || !/^(wss?|https?):\/\//i.test(server)) {
-    appStore.together.error = '服务器地址格式无效，请输入 ws://、wss://、http:// 或 https:// 开头地址';
+  if (server && !/^(wss?|https?):\/\//i.test(server)) {
+    appStore.together.error = '服务器地址格式无效，请输入 ws://、wss://、http:// 或 https:// 开头地址，或留空使用默认服务器';
     showToast(appStore.together.error, 'error');
     return;
   }
-  if (!room) {
-    appStore.together.error = '请输入房间号';
+  if (opts.role === 'listener' && !room) {
+    appStore.together.error = '请输入房间号，或粘贴邀请信息';
     showToast(appStore.together.error, 'error');
     return;
   }
@@ -780,33 +787,28 @@ export function connectTogetherRoom(opts: {
   appStore.together.connecting = true;
   appStore.together.connected = false;
   appStore.together.error = '';
-  appStore.together.notice = '正在连接云端一起听房间…';
+  appStore.together.notice =
+    opts.role === 'host' && !room ? '正在创建一起听房间…' : '正在连接云端一起听房间…';
   appStore.together.server = server;
-  appStore.together.room = room;
+  appStore.together.room = isInvite ? '' : room;
   appStore.together.nickname = name;
-  appStore.together.role = opts.role;
-  appStore.together.members = [{ id: 'self', name, role: opts.role }];
-  pushTogetherLog(`尝试以${opts.role === 'host' ? '房主' : '听众'}身份连接房间 ${room} (${server})`);
+  appStore.together.role = 'none';
+  appStore.together.members = [];
+  appStore.together.joinSecret = '';
+  pushTogetherLog(
+    opts.role === 'host' && !room
+      ? '尝试创建一起听房间'
+      : `尝试加入一起听房间${isInvite ? '（邀请链接）' : ` ${room}`}`,
+  );
 
   try {
+    // 连接成功与否只以 core 回调的 state 事件为准，不做定时假成功
     togetherConn = joinTogether({
       server,
       room,
       name,
       onEvent: (event: any) => handleTogetherEvent(event),
     });
-    // 如果底层同步建立未抛错，先进入等待服务端事件确认状态；部分实现无单独 open 事件，收到任意正常事件即置为 connected
-    window.setTimeout(() => {
-      if (togetherConn && appStore.together.connecting && !appStore.together.error) {
-        appStore.together.connecting = false;
-        appStore.together.connected = true;
-        appStore.together.notice = `已加入房间 ${room}`;
-        pushTogetherLog(`房间 ${room} 连接已就绪`, 'sync');
-        if (opts.role === 'host' && player.state.current) {
-          broadcastTogetherState('sync');
-        }
-      }
-    }, 600);
   } catch (err) {
     const msg = `连接一起听房间失败：${toChineseError(err)}`;
     appStore.together.connecting = false;
@@ -833,6 +835,7 @@ export function disconnectTogetherRoom(silent = false): void {
   appStore.together.connecting = false;
   appStore.together.role = 'none';
   appStore.together.members = [];
+  appStore.together.joinSecret = '';
   appStore.together.notice = '';
   if (!silent && prevRoom) {
     pushTogetherLog(`已离开房间 ${prevRoom}`);
@@ -840,112 +843,73 @@ export function disconnectTogetherRoom(silent = false): void {
   }
 }
 
-export function broadcastTogetherState(action: 'play' | 'pause' | 'seek' | 'sync'): void {
-  if (!togetherConn || !appStore.together.connected || suppressTogetherBroadcast) return;
-  if (appStore.together.role === 'listener' && !appStore.together.allowListenerControl) return;
-  try {
-    togetherConn.send({
-      type: action,
-      room: appStore.together.room,
-      sender: appStore.together.nickname,
-      track: player.state.current,
-      playing: player.state.playing,
-      positionSec: player.state.positionSec,
-      sentAt: Date.now(),
-    });
-    pushTogetherLog(`已广播同步事件：${action}`, 'sync');
-  } catch (err) {
-    const msg = `同步发送失败：${toChineseError(err)}`;
-    appStore.together.error = msg;
-    pushTogetherLog(msg, 'error');
-    showToast(msg, 'error');
-  }
+export function broadcastTogetherState(_action: 'play' | 'pause' | 'seek' | 'sync'): void {
+  // 同步由 core 内部完成：joinTogether 把 hooks 挂到 player.room，
+  // 播放/暂停/seek/切歌/模式变化时 player 自动 publish。
+  // UI 不得再通过原始 send() 向服务器发送自创的 play/pause/seek 事件。
 }
 
 function handleTogetherEvent(event: any): void {
   if (!event || typeof event !== 'object') return;
-  const type = String(event.type ?? event.event ?? '').toLowerCase();
+  const type = String(event.type ?? '');
 
   if (type === 'error') {
     const msg = toChineseError(event.message ?? event.error, '一起听连接异常');
+    const wasConnected = appStore.together.connected;
     appStore.together.connecting = false;
+    if (!wasConnected) appStore.together.connected = false;
     appStore.together.error = msg;
     pushTogetherLog(`连接错误：${msg}`, 'error');
     showToast(`一起听异常：${msg}`, 'error');
     return;
   }
 
-  if (type === 'close' || type === 'disconnected') {
+  if (type === 'room_closed' || event.state?.roomStatus === 'closed') {
     appStore.together.connecting = false;
     appStore.together.connected = false;
-    appStore.together.notice = '连接已断开';
-    pushTogetherLog('与服务器的连接已断开', 'error');
+    appStore.together.role = 'none';
+    appStore.together.members = [];
+    appStore.together.notice = '房间已关闭';
+    pushTogetherLog('一起听房间已关闭', 'error');
     return;
   }
 
-  if (type === 'open' || type === 'connected' || type === 'joined') {
+  // core 事件：入房成功与后续状态同步都是 { type: 'state', state, roomId, role?, joinSecret? }
+  // 播放状态本身由 core 直接 applyRoom 到 player，UI 只镜像房间元信息。
+  const state = event.state ?? event.result?.applied?.state;
+  if (state && typeof state === 'object') {
+    const firstConnect = !appStore.together.connected;
     appStore.together.connecting = false;
     appStore.together.connected = true;
     appStore.together.error = '';
-    appStore.together.notice = `已连接房间 ${appStore.together.room}`;
-    if (event.name && event.name !== appStore.together.nickname) {
-      pushTogetherLog(`用户 ${event.name} 加入了房间`);
-    } else {
-      pushTogetherLog('已连接到一起听服务器', 'sync');
+    const roomId = String(event.roomId ?? state.roomId ?? appStore.together.room ?? '');
+    if (roomId) appStore.together.room = roomId;
+    if (typeof event.joinSecret === 'string' && event.joinSecret) {
+      appStore.together.joinSecret = event.joinSecret;
     }
-  }
-
-  if (Array.isArray(event.members)) {
-    appStore.together.members = event.members.map((m: any, idx: number) =>
-      typeof m === 'string'
-        ? { id: `${idx}_${m}`, name: m }
-        : { id: String(m.id ?? idx), name: String(m.name ?? m.nickname ?? '成员'), role: m.role },
-    );
-  }
-
-  if (type === 'left' && event.name) {
-    pushTogetherLog(`用户 ${event.name} 离开了房间`);
-    return;
-  }
-
-  if (type === 'play' || type === 'pause' || type === 'seek' || type === 'sync' || type === 'state') {
-    if (event.sender && event.sender === appStore.together.nickname) return;
-    suppressTogetherBroadcast = true;
-    const remoteTrack = event.track as Track | undefined;
-    const remotePos = typeof event.positionSec === 'number' ? event.positionSec : undefined;
-    const remotePlaying = typeof event.playing === 'boolean' ? event.playing : type === 'play';
-
-    const finish = () => {
-      window.setTimeout(() => {
-        suppressTogetherBroadcast = false;
-      }, 300);
-    };
-
-    if (remoteTrack && trackKey(remoteTrack) !== trackKey(player.state.current)) {
-      pushTogetherLog(`同步切歌：${remoteTrack.title} - ${remoteTrack.artist}`, 'sync');
-      void player
-        .playTracks([remoteTrack], 0)
-        .then(() => {
-          if (remotePos !== undefined) player.seek(remotePos);
-          if (!remotePlaying && player.state.playing) void player.toggle();
-        })
-        .catch((err) => showToast(`一起听同步切歌失败：${toChineseError(err)}`, 'error'))
-        .finally(finish);
-      return;
+    const role = String(event.role ?? '').toLowerCase();
+    if (role === 'controller' || role === 'host') appStore.together.role = 'host';
+    else if (role) appStore.together.role = 'listener';
+    else if (appStore.together.role === 'none') appStore.together.role = 'listener';
+    if (Array.isArray(state.members)) {
+      appStore.together.members = state.members.map((m: any, idx: number) =>
+        typeof m === 'string'
+          ? { id: `${idx}_${m}`, name: m }
+          : {
+              id: String(m.userUuid ?? m.id ?? idx),
+              name: String(m.nickname ?? m.name ?? '成员'),
+              role:
+                String(m.role ?? '').toLowerCase() === 'controller' ||
+                (state.controllerUserUuid && m.userUuid === state.controllerUserUuid)
+                  ? 'host'
+                  : 'listener',
+            },
+      );
     }
-
-    if (remotePos !== undefined && Math.abs(player.state.positionSec - remotePos) > 1.8) {
-      player.seek(remotePos);
-      pushTogetherLog(`同步进度至 ${Math.floor(remotePos)} 秒`, 'sync');
-    }
-    if (type === 'pause' && player.state.playing) {
-      void player.toggle();
-      pushTogetherLog('远端已暂停播放', 'sync');
-    } else if (type === 'play' && !player.state.playing && player.state.current) {
-      void player.toggle();
-      pushTogetherLog('远端已继续播放', 'sync');
-    }
-    finish();
+    appStore.together.notice = appStore.together.room
+      ? `已加入房间 ${appStore.together.room}`
+      : '已连接一起听房间';
+    if (firstConnect) pushTogetherLog(appStore.together.notice, 'sync');
   }
 }
 
@@ -958,6 +922,18 @@ export function initAppStore(): void {
   applyThemeToDocument();
   refreshAccounts();
   refreshSources();
+
+  // 上次会话未完成的下载不会自动续传，标记为中断而不是永远「下载中」
+  if (appStore.downloads.some((d) => d.status === 'downloading')) {
+    for (const d of appStore.downloads) {
+      if (d.status === 'downloading') {
+        d.status = 'error';
+        d.error = '下载已中断（应用重启），可点击重试';
+        d.updatedAt = Date.now();
+      }
+    }
+    saveJSON(KEYS.downloads, appStore.downloads.slice(0, 200));
+  }
 
   // 系统浅色/深色变化响应
   if (typeof window !== 'undefined' && window.matchMedia) {
@@ -974,14 +950,10 @@ export function initAppStore(): void {
   watch(
     () => player.state.current,
     (nextTrack, prevTrack) => {
-      // 上一曲累计时长上报核心 stats
+      // 核心 player 已在开始播放时 recordPlay 并累计收听秒数，
+      // UI 这里只落本地详细事件（节律/歌手），不得再 recordPlay 造成双计。
       if (prevTrack && lastTrackedPosition >= 3) {
         const sec = Math.round(lastTrackedPosition);
-        try {
-          recordPlay(prevTrack, sec);
-        } catch {
-          // 忽略核心统计异常，不影响播放
-        }
         appStore.playEvents.unshift({
           trackId: trackKey(prevTrack),
           platform: String(prevTrack.platform),

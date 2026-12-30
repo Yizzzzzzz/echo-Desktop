@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import type { Track, ResolvedAudio } from './types'
 import { native } from './http'
 import { preview } from './race'
-import { canProbe, resolveOnce, resetNegativeCache } from './resolve'
+import { canProbe, resolveOnce, resetNegativeCache, type GdAttempt } from './resolve'
 import { probeSources } from './sources'
 import { addListeningSeconds, loadJSON, recordPlay, saveJSON } from './store'
 
@@ -46,6 +46,7 @@ export class EchoPlayer {
   private active?: ResolvedAudio
   private relay?: string
   private retries = 0
+  private gdAttempt: GdAttempt = { used: false }
   room?: { publish: (type: string) => void, listener: () => boolean, allowed: () => boolean }
   get resolved() { return this.active }
   get wantsPlayback() { return this.wanted }
@@ -124,6 +125,7 @@ export class EchoPlayer {
     this.probed = false
     this.counted = false
     this.retries = 0
+    this.gdAttempt = { used: false }
     this.excluded.clear()
     this.wanted = remote?.playing ?? !!current
     const saved = current?.platform === 'ximalaya' && !this.room ? loadJSON<number>('xm.resume.' + current.platformId, 0) : 0
@@ -133,12 +135,12 @@ export class EchoPlayer {
     if (!remote) this.room?.publish('SET_TRACK')
     await this.load(remote?.audio || item?.audio, remote ? undefined : item?.media)
   }
-  private async load(candidate?: ResolvedAudio, preloaded?: HTMLAudioElement): Promise<void> {
+  private async load(candidate?: ResolvedAudio, preloaded?: HTMLAudioElement, fromRecover = false): Promise<void> {
     const { signal } = this.controller, s = this.state, t = s.current!
     s.loading = true
     let owned: HTMLAudioElement | undefined
     try {
-      const source = candidate || await resolveOnce(t, '320k', false, signal, this.excluded)
+      const source = candidate || await resolveOnce(t, '320k', false, signal, this.excluded, false, this.gdAttempt)
       if (signal.aborted) return
       let url = source.url
       if (native() && (t.platform === 'ximalaya' || Object.keys(source.headers || {}).length)) {
@@ -202,6 +204,12 @@ export class EchoPlayer {
       if (signal.aborted || owned && this.audio !== owned) return
       if (this.active && this.audio?.error) return this.recover(this.active)
       if (owned && !this.wanted) { s.loading = false; return }
+      // A recover retry that fails to resolve still counts as a retry:
+      // probe only after both retries are spent. P1-07.
+      if (!this.active && fromRecover && this.retries < 2 && !['ximalaya', 'bilibili', 'youtube'].includes(t.platform)) {
+        this.retries++
+        return this.load(undefined, undefined, true)
+      }
       if (!this.active && !this.probed && canProbe(t)) return this.reprobe()
       s.loading = false
       s.error = e instanceof Error ? e.message : String(e)
@@ -225,10 +233,16 @@ export class EchoPlayer {
     this.release()
     this.excluded.add(source.url)
     const [url, ...backups] = source.backups || []
-    if (url) return this.load({ ...source, url, backups })
+    if (url) return this.load({ ...source, url, backups }, undefined, true)
     const t = this.state.current!
-    if ((source.kind === 'cross' || source.kind === 'import') && !this.probed && canProbe(t)) return this.reprobe()
-    if (this.retries++ < 2 && !['ximalaya', 'bilibili', 'youtube'].includes(t.platform)) return this.load()
+    // Order (P1-07): backups above, then rerun resolution excluding the
+    // failed URL (at most 2 retries), and only when every candidate has
+    // failed probe all sources once — never probe on first failure.
+    if (this.retries < 2 && !['ximalaya', 'bilibili', 'youtube'].includes(t.platform)) {
+      this.retries++
+      return this.load(undefined, undefined, true)
+    }
+    if (!this.probed && canProbe(t)) return this.reprobe()
     this.state.loading = false
     this.wanted = false
     this.state.error = native() ? '音频加载失败或仅提供试听' : '网页预览受跨域或请求头限制，请使用桌面端'

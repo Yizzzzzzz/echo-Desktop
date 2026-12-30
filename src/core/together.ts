@@ -62,7 +62,7 @@ export function joinTogether(opts: Options) {
   saveJSON('ltw.userUuid', userUuid)
   const nickname = opts.name.replace(/[^\p{Script=Han}A-Za-z0-9]/gu, '').slice(0, 24) || (room ? 'Echo听众' : 'Echo房主')
   const instance = crypto.randomUUID(), outbox: Row[] = [], sent = new Set<string>()
-  let token = '', wsUrl = '', host = false, closed = false, seq = 0, delay = 1, version = -1
+  let token = '', wsUrl = '', host = false, closed = false, seq = 0, delay = 1, version = -1, linkRequest = ''
   let state: Row = {}, socket: WebSocket | undefined, beat: ReturnType<typeof setInterval> | undefined, retry: ReturnType<typeof setTimeout> | undefined
   const endpoint = () => root + '/' + room
   const error = (e: unknown) => { if (!closed) opts.onEvent({ type: 'error', message: String(e) }) }
@@ -110,10 +110,13 @@ export function joinTogether(opts: Options) {
     if (e.type === 'room_closed' || next?.roomStatus === 'closed') { opts.onEvent(e); close(); return }
     if (e.type === 'member_control_requested') forward(e)
     if (e.type === 'link_requested' && host && e.requestTrackStableKey === state.track?.stableKey) publish('LINK_READY')
-    if (next && next.version !== version) {
+    // Host going offline may not bump the version (or carry state at all);
+    // suspension pauses local playback unconditionally (iOS room_suspended).
+    const suspended = e.type === 'room_suspended'
+    if (next && (next.version !== version || suspended)) {
       state = next
       version = next.version
-      if (!host || sent.has(cause?.eventId) || cause && cause.userUuid !== userUuid || e.type === 'room_suspended') {
+      if (!host || sent.has(cause?.eventId) || cause && cause.userUuid !== userUuid || suspended) {
         const p = state.playback, index = state.currentIndex
         const tracks: Track[] = state.queue.map(fromWire)
         const track = state.track || state.queue[index]
@@ -125,18 +128,32 @@ export function joinTogether(opts: Options) {
         if (!tracks.length || tracks[index]) void player.applyRoom({
           tracks, index, position,
           mode: p.shuffleEnabled ? 'shuffle' : p.repeatMode === 1 ? 'repeat-one' : 'sequence',
-          playing: p.state === 'playing' && state.roomStatus === 'active',
+          playing: !suspended && p.state === 'playing' && state.roomStatus === 'active',
           audio: links.length ? {
             url: links[0], backups: links.slice(1), sourceName: '一起听',
             headers: tracks[index]?.platform === 'bilibili' ? biliHeaders : undefined
           } : undefined
         }).catch(error)
+        // Listener with link sharing on but no streamUrl yet: ask the host
+        // once per track instead of silently racing locally (iOS REQUEST_LINK).
+        if (!host && state.settings?.shareAudioLinks && track?.stableKey && tracks[index] &&
+          tracks[index].platform !== 'ximalaya') {
+          if (links.length) linkRequest = ''
+          else if (linkRequest !== track.stableKey) {
+            linkRequest = track.stableKey
+            send({ type: 'REQUEST_LINK', requestTrackStableKey: track.stableKey, currentIndex: index })
+          }
+        }
       }
+    } else if (suspended && player.state.current) {
+      const { queue, index, positionSec, mode } = player.state
+      void player.applyRoom({ tracks: queue, index, position: positionSec, mode, playing: false }).catch(error)
     }
     opts.onEvent(e)
   }
   function connect() {
     if (closed) return
+    clearTimeout(retry)
     const url = new URL(endpoint().replace(/^http/, 'ws') + '/ws')
     let dest = url
     if (wsUrl) {
@@ -146,10 +163,16 @@ export function joinTogether(opts: Options) {
     if (!dest.searchParams.has('token')) dest.searchParams.set('token', token)
     const ws = socket = new WebSocket(dest)
     let awaiting = false
+    // A stale socket's late events must not clear the new socket's heartbeat
+    // or schedule a duplicate reconnect (mobile socket-owner guard).
     ws.onopen = () => {
+      if (socket !== ws) return
       if (closed) return ws.close()
+      awaiting = false
+      clearInterval(beat)
       flush()
       beat = setInterval(() => {
+        if (socket !== ws) return clearInterval(beat)
         if (awaiting) return ws.close()
         awaiting = true
         ws.send(JSON.stringify({ type: 'ping' }))
@@ -157,6 +180,7 @@ export function joinTogether(opts: Options) {
       }, 16000)
     }
     ws.onmessage = ({ data }) => {
+      if (socket !== ws) return
       try {
         const e = JSON.parse(data)
         delay = 1
@@ -165,11 +189,17 @@ export function joinTogether(opts: Options) {
       } catch (e) { error(e) }
     }
     ws.onclose = () => {
+      if (socket !== ws) return
       clearInterval(beat)
       if (closed) return
       retry = setTimeout(() => {
+        if (closed) return
         connect()
-        void json(endpoint() + '/state', { headers: auth() }).then(r => accept({ type: 'state', ...r })).catch(error)
+        void json(endpoint() + '/state', { headers: auth() }).then(r => accept({ type: 'state', ...r })).catch(e => {
+          error(e)
+          // Room closed / token dead: stop instead of reconnecting forever.
+          if (/^HTTP (401|404|410)$/.test(String(e?.message || e))) close()
+        })
       }, delay * 1000)
       delay = Math.min(8, delay * 2)
     }

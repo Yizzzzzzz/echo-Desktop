@@ -1,4 +1,4 @@
-import { aes, bytes, clean, cover, duration, parse, query, request, unique, validUrl, type Row } from './http'
+import { aes, bytes, clean, duration, parse, query, request, unique, validUrl, type Row } from './http'
 import { cookie } from './store'
 import type { Fields, PlaylistResult, ResolvedAudio, Track } from './types'
 
@@ -44,6 +44,27 @@ export async function xmGet(url: string, referer = web + '/', now = Date.now(), 
   }
   return root
 }
+// Relative cover paths (group1/M00/...) live on the image CDN; the generic
+// cover() left them relative and every such cover 404ed (mobile XimalayaParser).
+export function xmCover(v: unknown) {
+  const s = clean(v).replace('{size}', '400')
+  if (!s || s.toLowerCase() === 'null') return undefined
+  if (s.startsWith('//')) return 'https:' + s
+  if (/^https?:\/\//i.test(s)) return s.replace(/^http:/i, 'https:')
+  return 'https://imagev2.xmcdn.com/' + s.replace(/^\/+/, '')
+}
+// Transcript HTML: <br>/</p> are paragraph breaks, not tags to silently
+// drop, and entities must decode fully (mobile cleanHTMLText).
+export function xmCleanHtml(v: unknown) {
+  return String(v ?? '')
+    .replace(/<br\s*\/?>|<\/p>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+    .replace(/\n{3,}/g, '\n\n').trim()
+}
 function xmRows(rows: Row[], album = false) {
   return unique(rows.flatMap(r => {
     const platformId = String((album ? r.albumId || r.album_id : r.trackId || r.track_id) || r.id || '')
@@ -56,7 +77,7 @@ function xmRows(rows: Row[], album = false) {
       album: clean(r.albumTitle || r.albumName || r.album_title),
       durationSec: duration(r.duration || r.length || r.trackLength || r.trackDuration),
       trackCount: Number(r.trackCount ?? r.tracksCount ?? r.tracks ?? r.track_count) || undefined,
-      cover: cover(r.coverPath || r.cover_path || r.trackCoverPath || r.cover || r.coverMiddle || r.coverLarge || r.pic),
+      cover: xmCover(r.coverPath || r.cover_path || r.trackCoverPath || r.cover || r.coverMiddle || r.coverLarge || r.pic),
       raw: { albumId: String(r.albumId || r.album_id || r.albumUrl?.match(/album\/(\d+)/)?.[1] || ''), episode: String(r.orderNo ?? r.index ?? '') }
     }]
   }))
@@ -66,10 +87,16 @@ export function xmSearch(kw: string, page: number, core: 'album'): Promise<Playl
 export async function xmSearch(kw: string, page: number, core: 'album' | 'track') {
   const r = await xmGet(api + 'search?' + query({ core, kw: kw.trim(), page, rows: 30, spellchecker: true, condition: 'relation', device: 'web' }))
   const d = r.data || r
-  const box = d.result?.response || d.response || d[core] || d[core + 's'] || d
-  const rows = box.docs || box.list || box[core + 's'] || d[core + 's']
+  // Probe each known path for a non-empty array: an empty `response: {}`
+  // object must not shadow a valid `track.docs` (iOS firstTrackArray).
+  const candidates = [
+    d[core]?.docs, d.result?.response?.docs, d.response?.docs, d.docs, r.docs,
+    d[core + 's'], d.result?.response?.list, d.response?.list, d.list,
+    d[core]?.list, d.result?.response?.[core + 's'], d.response?.[core + 's']
+  ].filter(Array.isArray)
+  const rows = candidates.find(rows => rows.length) || candidates[0]
   if (d.riskLevel > 0 && !rows?.length) throw new XmDenied('喜马拉雅限制访问')
-  if (!Array.isArray(rows)) throw Error('喜马拉雅搜索响应异常')
+  if (!rows) throw Error('喜马拉雅搜索响应异常')
   return xmRows(rows, core === 'album')
 }
 export async function xmAlbum(id: string): Promise<Track[]> {
@@ -101,7 +128,7 @@ export async function xmAlbum(id: string): Promise<Track[]> {
 export async function transcript(t: Track) {
   const r = await xmGet(api + 'track/simple?trackId=' + encodeURIComponent(t.platformId), web + '/sound/' + encodeURIComponent(t.platformId))
   const d = r.data?.trackInfo
-  return clean(d?.draft || d?.richIntro || d?.shortIntro)
+  return xmCleanHtml(d?.draft || d?.richIntro || d?.shortIntro)
 }
 
 // Protocol lookup bytes from XimalayaSigner.kt, used only for authorized online playback.

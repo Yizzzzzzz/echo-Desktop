@@ -80,7 +80,7 @@ const qualityOptions: { id: AudioQualityPref; label: string; desc: string }[] = 
 function matchesSection(keywords: string[]): boolean {
   const q = searchQuery.value.trim().toLowerCase();
   if (!q) return true;
-  return keywords.some((k) => k.toLowerCase().includes(q));
+  return keywords.some((k) => k.toLowerCase().includes(q) || q.includes(k.toLowerCase()));
 }
 
 function openCookieModal(platform: PlatformId): void {

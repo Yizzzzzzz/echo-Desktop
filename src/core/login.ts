@@ -5,7 +5,17 @@ import { windows } from './search'
 import { kgLoginApi, weapi } from './signing'
 import { xmGet, xmHeaders } from './ximalaya'
 
-class Session {
+const cookieAttrs = /^(max-age|expires|path|domain|samesite|priority|version|comment|httponly|secure|partitioned)$/i
+// A Set-Cookie deletion is Max-Age <= 0 or an Expires in the past; storing
+// the placeholder value (e.g. `1&_token=deleted; Max-Age=-1`) would fake a login.
+function cookieExpired(line: string) {
+  const maxAge = /;\s*max-age\s*=\s*(-?\d+)/i.exec(line)
+  if (maxAge) return Number(maxAge[1]) <= 0
+  const expires = /;\s*expires\s*=\s*([^;]+)/i.exec(line)
+  const at = expires && Date.parse(expires[1].trim())
+  return Number.isFinite(at) && (at as number) <= Date.now()
+}
+export class Session {
   values: Fields = Object.create(null)
   get cookie() { return Object.entries(this.values).map(([k, v]) => k + '=' + v).join('; ') }
   absorb(line: string, fill = false) {
@@ -13,9 +23,10 @@ class Session {
     const i = pair.indexOf('=')
     if (i <= 0) return
     const key = pair.slice(0, i).trim().replace(/^1%26_token$/, '1&_token')
-    if (/^(max-age|expires|path|domain|samesite|priority|version|comment)$/i.test(key) || fill && this.values[key]) return
-    const value = pair.slice(i + 1).trim()
-    if (!value || /;\s*max-age=0\b/i.test(line)) delete this.values[key]
+    if (cookieAttrs.test(key)) return
+    const value = pair.slice(i + 1).trim().replace(/^(?:""|'')$/, '')
+    if (!value || cookieExpired(line)) delete this.values[key]
+    else if (fill && this.values[key]) return
     else if (!/[\r\n]/.test(pair)) this.values[key] = value
   }
   async send(url: string, opts: RequestOptions = {}) {
@@ -24,6 +35,41 @@ class Session {
     if (reply.status < 200 || reply.status >= 400) throw Error('扫码请求 HTTP ' + reply.status)
     return reply
   }
+}
+// Netease QR `cookie` may be a plain Cookie header or `;`-concatenated
+// Set-Cookie entries with attributes. Buffer each pair until the next one so
+// a trailing `Max-Age=0`/`Expires=1970` deletes its own cookie instead of
+// being split away from it (iOS NeteaseAccountClient.parseQrBodyCookies).
+export function parseQrBodyCookies(raw: string): Fields {
+  const committed: Fields = {}
+  let pendingKey = '', pendingValue = ''
+  const flush = () => {
+    if (pendingKey && pendingValue) committed[pendingKey] = pendingValue
+    pendingKey = pendingValue = ''
+  }
+  for (const part of String(raw || '').trim().replace(/^cookie:\s*/i, '').split(';')) {
+    const i = part.indexOf('=')
+    if (i <= 0) continue
+    const key = part.slice(0, i).trim()
+    const value = part.slice(i + 1).trim()
+    if (!key) continue
+    if (cookieAttrs.test(key)) {
+      if (/^max-age$/i.test(key) && Number(value) <= 0) pendingKey = pendingValue = ''
+      else if (/^expires$/i.test(key)) {
+        const at = Date.parse(value)
+        if (Number.isFinite(at) && at <= Date.now()) pendingKey = pendingValue = ''
+      }
+      continue
+    }
+    flush()
+    const cleanValue = value.replace(/^(?:""|'')$/, '')
+    if (cleanValue && !/[\r\n]/.test(part)) {
+      pendingKey = key.replace(/^1%26_token$/, '1&_token')
+      pendingValue = cleanValue
+    }
+  }
+  flush()
+  return committed
 }
 function success(platform: PlatformId, cookie: string, nickname?: string): PollResult {
   if (!cookie) throw Error('未返回登录凭据')
@@ -124,8 +170,11 @@ async function wyLogin(s: Session): Promise<Login> {
       const { data: r, refresh } = await post('login/qrcode/client/login', { ...common, key, ydDeviceToken: '' },
         { 'x-loginmethod': 'QrCode', 'x-login-chain-id': chainId })
       if (+r.code !== 803) return { status: +r.code === 800 ? 'expired' : +r.code === 802 ? 'scanned' : 'waiting', message: r.message }
-      for (const pair of (r.cookie || r.data?.cookie || '').split(';')) s.absorb(pair, true)
+      for (const [key, value] of Object.entries(parseQrBodyCookies(r.cookie || r.data?.cookie || '')))
+        s.values[key] ||= value
       if (refresh) s.values.MUSIC_U ||= refresh
+      s.values.os ||= 'pc'
+      s.values.appver ||= '8.10.35'
       const confirmed = { ...s.values }
       const csrf = s.values.__csrf
       const verify = await post('w/nuser/account/get' + (csrf ? '?csrf_token=' + enc(csrf) : ''),

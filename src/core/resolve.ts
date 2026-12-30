@@ -1,8 +1,8 @@
 import Spark from 'spark-md5'
 import { invoke } from '@tauri-apps/api/core'
-import { enc, json, native, query, validUrl, type Row } from './http'
+import { abortable, enc, json, native, query, validUrl, type Row } from './http'
 import { bili, biliHeaders, biliPart, searchTracks } from './search'
-import { gdMatches, GdLimit, preview, prompt, race, ranked, type Lane } from './race'
+import { gdMatches, GdLimit, maxPreviewRetryRounds, preview, PreviewOnlyError, prompt, race, ranked, type Lane } from './race'
 import { listSources, probeSources, scriptAudio } from './sources'
 import { kgSignature } from './signing'
 import type { Track, ResolvedAudio } from './types'
@@ -38,14 +38,15 @@ async function inspect(audio: ResolvedAudio, expected: number, signal: AbortSign
     element.src = audio.url
   })
   signal.throwIfAborted()
-  if (preview(expected, duration)) throw Error('音频仅提供试听')
+  if (preview(expected, duration)) throw new PreviewOnlyError('音频仅提供试听', audio.url)
   return audio
 }
 async function netease(t: Track, q: string, signal: AbortSignal): Promise<ResolvedAudio> {
   const br = q === 'flac' ? 999000 : q === '128k' ? 128000 : 320000
   const url = 'https://music.163.com/api/song/enhance/player/url?ids=%5B' + enc(t.platformId) + '%5D&br=' + br
   const r = (await json(url, { headers: { Referer: 'https://music.163.com/' }, timeout: 5000, signal })).data?.[0]
-  if (+r?.code !== 200 || r.freeTrialInfo != null || /^(1|true)$/i.test(r.isTrial) || preview(t.durationSec, r.time / 1000)) throw Error('网易云未返回完整音频')
+  if (+r?.code !== 200) throw Error('网易云未返回完整音频')
+  if (r.freeTrialInfo != null || /^(1|true)$/i.test(r.isTrial) || preview(t.durationSec, r.time / 1000)) throw new PreviewOnlyError('网易云仅提供试听', usable(r.url) ? r.url : undefined)
   return { url: r.url, kind: 'direct', sourceName: '网易云', extension: r.type }
 }
 export function kgParams(t: Track, hash: string, quality: string, clienttime: number) {
@@ -61,6 +62,7 @@ export function kgParams(t: Track, hash: string, quality: string, clienttime: nu
 }
 async function kugou(t: Track, q: string, signal: AbortSignal, excluded: Set<string>, expected = t.durationSec): Promise<ResolvedAudio> {
   const levels = [['flac', 'sqhash'], ['320', '320hash'], ['128', 'hash']]
+  let previewUrl: string | undefined
   for (const [quality, key] of levels.slice(q === 'flac' ? 0 : q === '128k' ? 2 : 1)) {
     signal.throwIfAborted()
     const hash = t.raw?.[key]
@@ -72,12 +74,16 @@ async function kugou(t: Track, q: string, signal: AbortSignal, excluded: Set<str
         'User-Agent': 'Android12-1070-11440-130-0-NetMusic-wifi'
       }
     }).catch(() => null)
-    if (!r || +r.status !== 1 || +r.error_code || +r.is_free_part === 1) continue
+    if (!r || +r.status !== 1 || +r.error_code) continue
     const n = Number(r.timeLength || r.timelength)
-    if (preview(expected, n > 10000 ? n / 1000 : n)) continue
+    if (+r.is_free_part === 1 || preview(expected, n > 10000 ? n / 1000 : n)) {
+      previewUrl ??= [r.url, r.backup_url].flat().find(u => usable(u))
+      continue
+    }
     const [url, ...backups] = [r.url, r.backup_url].flat().filter(u => usable(u) && !excluded.has(u))
     if (url) return { url, backups, kind: 'direct', sourceName: '酷狗', extension: quality === 'flac' ? 'flac' : 'mp3' }
   }
+  if (previewUrl) throw new PreviewOnlyError('酷狗仅提供试听', previewUrl)
   throw Error('酷狗未返回完整音频')
 }
 async function biliAudio(t: Track): Promise<ResolvedAudio> {
@@ -96,7 +102,8 @@ async function biliAudio(t: Track): Promise<ResolvedAudio> {
   return { url, backups, headers: biliHeaders, kind: 'direct', sourceName: '哔哩哔哩', extension: 'm4a' }
 }
 const limiter = new GdLimit()
-async function gd(t: Track, signal: AbortSignal, excluded: Set<string>) {
+type Checked = (audio: ResolvedAudio | Promise<ResolvedAudio>, s: AbortSignal) => Promise<ResolvedAudio>
+async function gd(t: Track, signal: AbortSignal, excluded: Set<string>, checked: Checked) {
   if (!t.title.trim() || !t.artist.trim()) throw Error('缺少匹配信息')
   return Promise.any(['netease', 'joox'].map(async source => {
     async function get(params: Row) {
@@ -109,7 +116,9 @@ async function gd(t: Track, signal: AbortSignal, excluded: Set<string>) {
     const pick = matches.find(r => r.name === t.title && r.artist.join('/') === t.artist) || matches[0]
     if (!pick) throw Error('GD 无精确匹配')
     const { url } = await get({ types: 'url', id: pick.id, br: 320 })
-    return validate({ url, kind: 'gd', sourceName: 'GD音乐台' }, excluded)
+    // Validate inside each branch (iOS GdMusic validator): a preview from
+    // one source must not discard the other source's full audio. P1-06.
+    return checked({ url, kind: 'gd', sourceName: 'GD音乐台' }, signal)
   }))
 }
 async function first<T, V>(items: T[], limit: number, parent: AbortSignal, job: (item: T, s: AbortSignal) => Promise<V>) {
@@ -118,32 +127,80 @@ async function first<T, V>(items: T[], limit: number, parent: AbortSignal, job: 
   let i = 0
   parent.addEventListener('abort', stop, { once: true })
   try {
-    return await Promise.any(Array.from({ length: Math.min(items.length, limit) }, async () => {
+    return await abortable(Promise.any(Array.from({ length: Math.min(items.length, limit) }, async () => {
       while (i < items.length && !local.signal.aborted) {
         try { return await job(items[i++], local.signal) } catch { /* try next */ }
       }
       throw Error('候选耗尽')
-    }))
+    })), parent)
   } finally { stop(); parent.removeEventListener('abort', stop) }
 }
 const negative = new Map<string, number>()
-export async function resolveOnce(t: Track, quality = '320k', prefetch = false, signal?: AbortSignal, excluded = new Set<string>(), download = false): Promise<ResolvedAudio> {
+// One GD opportunity per resolution cycle: preview-retry rounds, the
+// probe-and-retry in resolveTrack, and player recover retries all share it,
+// so a retry never spends GD quota twice (Android PlaybackRace). P1-06.
+export interface GdAttempt { used: boolean }
+interface Ledger {
+  rejectedPreview: boolean
+  // Cross-platform negative-cache write deferred until the whole race has
+  // failed without any preview elimination (iOS !ledger.rejectedPreview).
+  pendingNegative?: { key: string, ttl: number }
+}
+export async function resolveOnce(t: Track, quality = '320k', prefetch = false, signal?: AbortSignal, excluded = new Set<string>(), download = false, gdAttempt: GdAttempt = { used: false }): Promise<ResolvedAudio> {
   signal?.throwIfAborted()
-  if (t.platform === 'ximalaya') return xmDirect(t)
-  if (t.platform === 'bilibili') return biliAudio(t)
-  if (t.platform === 'youtube') return ytDirect(t.platformId)
+  if (download && t.platform === 'ximalaya') throw Error('喜马拉雅仅支持在线播放，禁止下载')
+  // Provider calls that take no signal are still bounded by it at this
+  // boundary: aborting unblocks the caller immediately. P1-01.
+  if (t.platform === 'ximalaya') return abortable(xmDirect(t), signal)
+  if (t.platform === 'bilibili') return abortable(biliAudio(t), signal)
+  if (t.platform === 'youtube') return abortable(ytDirect(t.platformId), signal)
+  const ledger: Ledger = { rejectedPreview: false }
+  const hadExcluded = excluded.size > 0
+  for (let round = 0; ; round++) {
+    const before = excluded.size
+    try {
+      return await resolveRound(t, quality, prefetch, signal, excluded, download, gdAttempt, ledger, hadExcluded)
+    } catch (e) {
+      if (signal?.aborted) throw e
+      // Preview eliminated with a newly excluded URL: rerun the race
+      // without it, at most maxPreviewRetryRounds extra rounds. P1-01.
+      if (round < maxPreviewRetryRounds && ledger.rejectedPreview && excluded.size > before) continue
+      if (!ledger.rejectedPreview && ledger.pendingNegative) {
+        if (negative.size >= 500) negative.delete(negative.keys().next().value!)
+        negative.set(ledger.pendingNegative.key, Date.now() + ledger.pendingNegative.ttl)
+      }
+      if (ledger.rejectedPreview) throw new PreviewOnlyError()
+      throw e
+    }
+  }
+}
+async function resolveRound(t: Track, quality: string, prefetch: boolean, signal: AbortSignal | undefined, excluded: Set<string>, download: boolean, gdAttempt: GdAttempt, ledger: Ledger, hadExcluded: boolean): Promise<ResolvedAudio> {
   const scripts = listSources().filter(s => s.enabled)
-  const checked = (audio: ResolvedAudio, s: AbortSignal) => inspect(validate(audio, excluded), t.durationSec || 0, s, prefetch || download)
+  const checked: Checked = async (input, s) => {
+    let audio: ResolvedAudio | undefined
+    try {
+      audio = await input
+      if (prompt(audio.url)) throw new PreviewOnlyError('音频仅提供试听', audio.url)
+      return await inspect(validate(audio, excluded), t.durationSec || 0, s, prefetch || download)
+    } catch (e) {
+      if (e instanceof PreviewOnlyError) {
+        ledger.rejectedPreview = true
+        const url = e.url || audio?.url
+        if (url) excluded.add(url)
+      }
+      throw e
+    }
+  }
   const lanes: Lane[] = []
   const wy = t.platform === 'netease'
   if (wy || t.platform === 'kugou') lanes.push({
     best: 0, run: async s => ({
       priority: 0,
-      audio: await checked(await (wy ? netease(t, quality, s) : kugou(t, quality, s, excluded)), s)
+      audio: await checked(wy ? netease(t, quality, s) : kugou(t, quality, s, excluded), s)
     })
   })
   const imported = (track: Track, s: AbortSignal, n: number) => first(scripts, prefetch ? 1 : n, s, async (script, child) =>
-    checked(await scriptAudio(script, track, quality, child, n === 4), child))
+    checked(scriptAudio(script, track, quality, child, n === 4), child))
   if (scripts.length) lanes.push({ best: wy ? 2 : 1, run: async s => ({ priority: wy ? 2 : 1, audio: await imported(t, s, 3) }) })
   const key = JSON.stringify([t.id, t.title, t.artist, quality, scripts.map(x => x.id).sort()])
   if (excluded.size || prefetch || (negative.get(key) || 0) <= Date.now()) lanes.push({
@@ -151,8 +208,11 @@ export async function resolveOnce(t: Track, quality = '320k', prefetch = false, 
       const order = (['kugou', 'kuwo', 'netease', 'migu'] as const).filter(p => p !== t.platform && (p === 'kugou' || scripts.length))
       let failed = false
       const groups = await Promise.all(order.map(async p => {
-        try { return ranked(t, await searchTracks(p, t.title + ' ' + t.artist, 1, false)) }
-        catch { failed = true; return [] }
+        try { return ranked(t, await abortable(searchTracks(p, t.title + ' ' + t.artist, 1, false), signal)) }
+        catch (e) {
+          if (signal.aborted) throw e
+          failed = true; return []
+        }
       }))
       const candidates = [0, 1, 2].flatMap(i => groups.flatMap(group => group[i] || []))
       try {
@@ -160,31 +220,37 @@ export async function resolveOnce(t: Track, quality = '320k', prefetch = false, 
           let audio: ResolvedAudio | undefined
           if (track.platform === 'kugou') {
             const timeout = AbortSignal.timeout(10000)
-            audio = await kugou(track, quality, AbortSignal.any([timeout, s]), excluded, t.durationSec).then(a => checked(a, s)).catch(() => undefined)
+            audio = await checked(kugou(track, quality, AbortSignal.any([timeout, s]), excluded, t.durationSec), s).catch(() => undefined)
           }
           audio ??= await imported(track, s, 4)
           return { priority: exact ? 1 as const : 2 as const, audio: { ...audio, kind: 'cross' as const } }
         })
       } catch (e) {
-        if (!signal.aborted && !prefetch && !excluded.size) {
-          if (negative.size >= 500) negative.delete(negative.keys().next().value!)
-          negative.set(key, Date.now() + (!failed && !candidates.length ? 300000 : 60000))
+        // Defer the negative-cache write: a preview elimination anywhere
+        // in this race (possibly in another lane) must suppress it.
+        if (!signal.aborted && !prefetch && !hadExcluded && !ledger.rejectedPreview) {
+          ledger.pendingNegative = { key, ttl: !failed && !candidates.length ? 300000 : 60000 }
         }
         throw e
       }
     }
   })
-  return race(lanes, prefetch ? undefined : async s => checked(await gd(t, s, excluded), s), signal)
+  return race(lanes, prefetch ? undefined : async s => {
+    if (gdAttempt.used) throw Error('GD 本次解析已尝试')
+    gdAttempt.used = true
+    return gd(t, s, excluded, checked)
+  }, signal)
 }
 export function resetNegativeCache() { negative.clear() }
 export const canProbe = (t: Track) => !['bilibili', 'youtube', 'ximalaya'].includes(t.platform) && listSources().length > 0
 export async function resolveTrack(t: Track, quality = '320k'): Promise<ResolvedAudio> {
-  try { return await resolveOnce(t, quality) }
+  const gdAttempt: GdAttempt = { used: false }
+  try { return await resolveOnce(t, quality, false, undefined, new Set(), false, gdAttempt) }
   catch (e) {
     if (!canProbe(t)) throw e
     await probeSources()
     negative.clear()
-    return resolveOnce(t, quality)
+    return resolveOnce(t, quality, false, undefined, new Set(), false, gdAttempt)
   }
 }
 export async function downloadTrack(t: Track): Promise<string> {

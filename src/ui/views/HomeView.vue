@@ -60,6 +60,7 @@ const topics = [
 
 const loading = ref(false);
 const discoverError = ref('');
+const discoverWarning = ref('');
 const discoverPlaylists = ref<DiscoverPlaylistItem[]>([]);
 const discoverTracks = ref<Track[]>([]);
 
@@ -76,6 +77,7 @@ async function loadDiscoverFeed(): Promise<void> {
   const token = ++fetchToken;
   loading.value = true;
   discoverError.value = '';
+  discoverWarning.value = '';
 
   try {
     const [plRes, trRes] = await Promise.allSettled([
@@ -90,6 +92,11 @@ async function loadDiscoverFeed(): Promise<void> {
     discoverPlaylists.value = pls;
     discoverTracks.value = trs;
 
+    if (plRes.status === 'rejected' && trRes.status !== 'rejected') {
+      discoverWarning.value = '推荐歌单加载失败，仅展示歌曲结果，可点「刷新推荐」重试';
+    } else if (trRes.status === 'rejected' && plRes.status !== 'rejected') {
+      discoverWarning.value = '趋势歌曲加载失败，仅展示歌单结果，可点「刷新推荐」重试';
+    }
     if (plRes.status === 'rejected' && trRes.status === 'rejected') {
       discoverError.value = toChineseError(
         trRes.reason || plRes.reason,
@@ -295,6 +302,10 @@ onMounted(() => {
       </div>
 
       <template v-else>
+        <div v-if="discoverWarning" class="home-state card-subtle">
+          <Icons name="alert" :size="18" />
+          <span>{{ discoverWarning }}</span>
+        </div>
         <!-- 推荐歌单 / 喜马拉雅专辑 -->
         <div v-if="discoverPlaylists.length" class="sub-block">
           <h3 class="sub-title">

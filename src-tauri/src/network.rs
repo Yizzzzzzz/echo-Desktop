@@ -1,5 +1,5 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
-use reqwest::{header, redirect, Client, Method, Response, Url};
+use reqwest::{header, redirect, Client, Method, Proxy, Response, Url};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, net::IpAddr, time::Duration};
 
@@ -50,22 +50,90 @@ fn ximalaya(url: &Url) -> bool {
     ["xmcdn.com","ximalaya.com"].iter().any(|&d| host == d || host.ends_with(&format!(".{d}")))
 }
 
+/// Cookie may follow a redirect only within Ximalaya's own HTTPS hosts
+/// (playback URLs hop between *.xmcdn.com scheduling nodes); any other
+/// cross-origin hop strips it, matching the mobile clients.
+fn keep_cookie(from: &Url, to: &Url) -> bool {
+    from.scheme() == "https" && to.scheme() == "https" && ximalaya(from) && ximalaya(to)
+}
+
+fn no_proxy_match(host: &str, list: &str) -> bool {
+    let host = host.trim_matches(&['[',']'][..]).trim_end_matches('.').to_ascii_lowercase();
+    list.split(',').map(str::trim).filter(|e| !e.is_empty()).any(|entry| {
+        let entry = entry.to_ascii_lowercase();
+        if entry == "*" { return true; }
+        // Entries may carry a port (host:port / [v6]:port); port is ignored.
+        let entry = entry.strip_prefix('[')
+            .and_then(|e| e.split_once(']').map(|(h,_)| h.to_owned()))
+            .unwrap_or_else(|| entry.split(':').next().unwrap_or("").to_owned());
+        let entry = entry.trim_start_matches('.').trim_end_matches('.');
+        !entry.is_empty() && (host == entry || host.ends_with(&format!(".{entry}")))
+    })
+}
+
+/// Proxy from the conventional environment variables, honouring NO_PROXY.
+/// `get` is injected so the decision is unit-testable.
+fn proxy_for(url: &Url, get: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let host = url.host_str()?;
+    if get("NO_PROXY").or_else(|| get("no_proxy")).is_some_and(|l| no_proxy_match(host, &l)) {
+        return None;
+    }
+    let names: &[&str] = if url.scheme() == "https" {
+        &["HTTPS_PROXY","https_proxy","ALL_PROXY","all_proxy"]
+    } else {
+        &["HTTP_PROXY","http_proxy","ALL_PROXY","all_proxy"]
+    };
+    names.iter().find_map(|n| get(n)).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+}
+
+/// When a proxy resolves DNS for us we cannot pin/check the answer, so at
+/// least refuse obviously-local targets: loopback names, dotless hosts and
+/// non-public IP literals. (A public name rebinding inside the proxy's DNS
+/// remains a residual risk, accepted so proxied playback can work at all.)
+fn proxy_target_ok(url: &Url) -> bool {
+    let host = url.host_str().unwrap_or("").trim_matches(&['[',']'][..]).trim_end_matches('.');
+    if let Ok(ip) = host.parse::<IpAddr>() { return public(ip); }
+    let host = host.to_ascii_lowercase();
+    host.contains('.') && host != "localhost" && !host.ends_with(".localhost") && !host.ends_with(".local")
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Purpose { Api, Script, Stream, Download }
 
-// Validate each redirect and pin the checked DNS answer for untrusted script/media URLs.
+// Validate each redirect and pin the checked DNS answer for untrusted
+// script/media URLs. In a proxy environment (HTTP(S)_PROXY/ALL_PROXY set and
+// host not in NO_PROXY) the proxy resolves DNS instead: forcing no_proxy +
+// local resolution there made proxied playback/download/script import fail
+// even though the API calls that produced the URLs succeeded via the proxy.
 async fn client(url: &Url, purpose: Purpose) -> Result<Client,String> {
     let mut builder = Client::builder().redirect(redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(10)).read_timeout(Duration::from_secs(30));
+        .connect_timeout(Duration::from_secs(10));
+    // A read timeout would cut a paused/long audio stream mid-playback;
+    // only bounded API/script responses get one.
+    if matches!(purpose, Purpose::Api | Purpose::Script) {
+        builder = builder.read_timeout(Duration::from_secs(30));
+    }
     if purpose != Purpose::Api {
-        let host = url.host_str().ok_or("地址缺少主机")?.trim_matches(&['[',']'][..]);
-        let port = url.port_or_known_default().ok_or("无效端口")?;
-        let addresses: Vec<_> = tokio::net::lookup_host((host,port)).await
-            .map_err(|_| "无法解析主机")?.collect();
-        if addresses.is_empty() || addresses.iter().any(|a| !public(a.ip())) {
-            return Err("音源不能访问本地网络".into());
+        match proxy_for(url, |n| std::env::var(n).ok()) {
+            Some(proxy) => {
+                if !proxy_target_ok(url) {
+                    return Err("音源不能访问本地网络".into());
+                }
+                let proxy = Proxy::all(&proxy)
+                    .map_err(|_| "代理地址无效（仅支持 HTTP/HTTPS 代理）".to_string())?;
+                builder = builder.proxy(proxy);
+            }
+            None => {
+                let host = url.host_str().ok_or("地址缺少主机")?.trim_matches(&['[',']'][..]);
+                let port = url.port_or_known_default().ok_or("无效端口")?;
+                let addresses: Vec<_> = tokio::net::lookup_host((host,port)).await
+                    .map_err(|_| "无法解析主机")?.collect();
+                if addresses.is_empty() || addresses.iter().any(|a| !public(a.ip())) {
+                    return Err("音源不能访问本地网络".into());
+                }
+                builder = builder.no_proxy().resolve_to_addrs(host,&addresses);
+            }
         }
-        builder = builder.no_proxy().resolve_to_addrs(host,&addresses);
     }
     builder.build().map_err(|_| "无法创建 HTTP 客户端".into())
 }
@@ -96,8 +164,13 @@ pub async fn send(mut url: Url, mut method: Method, mut headers: Fields, mut bod
         }
         if url.origin() != next.origin() {
             if body.is_some() {return Err("禁止跨域转发请求正文".into())}
-            headers.retain(|name,_| matches!(name.to_ascii_lowercase().as_str(),
-                "user-agent"|"referer"|"origin"|"accept"|"range"|"cache-control"|"accept-encoding"));
+            let cookie = keep_cookie(&url, &next);
+            headers.retain(|name,_| {
+                let name = name.to_ascii_lowercase();
+                matches!(name.as_str(),
+                    "user-agent"|"referer"|"origin"|"accept"|"range"|"cache-control"|"accept-encoding")
+                    || (cookie && name == "cookie")
+            });
         }
         url = next;
     }
@@ -142,5 +215,42 @@ mod tests {
         assert!(!public("::ffff:10.0.0.1".parse().unwrap()));
         assert!(ximalaya(&address("https://audio.xmcdn.com./a").unwrap()));
         assert!(!ximalaya(&address("https://noxmcdn.com/a").unwrap()));
+    }
+    #[test]
+    fn cookie_only_follows_ximalaya_https_hops() {
+        let a = address("https://aod.cos.tx.xmcdn.com/a.m4a").unwrap();
+        assert!(keep_cookie(&a, &address("https://audiopay.cos.tx.xmcdn.com/a.m4a").unwrap()));
+        assert!(keep_cookie(&a, &address("https://www.ximalaya.com/a").unwrap()));
+        assert!(!keep_cookie(&a, &address("http://audiopay.cos.tx.xmcdn.com/a.m4a").unwrap()));
+        assert!(!keep_cookie(&a, &address("https://evil.example.org/a").unwrap()));
+        assert!(!keep_cookie(&address("https://evil.example.org/a").unwrap(), &a));
+    }
+    #[test]
+    fn proxy_env_and_no_proxy() {
+        let env = |pairs: &[(&str,&str)]| {
+            let pairs: Vec<(String,String)> = pairs.iter().map(|(k,v)| (k.to_string(), v.to_string())).collect();
+            move |n: &str| pairs.iter().find(|(k,_)| k == n).map(|(_,v)| v.clone())
+        };
+        let yt = address("https://rr1.googlevideo.com/videoplayback").unwrap();
+        assert_eq!(proxy_for(&yt, env(&[("HTTPS_PROXY","http://127.0.0.1:7890")])).as_deref(),
+                   Some("http://127.0.0.1:7890"));
+        assert_eq!(proxy_for(&yt, env(&[("all_proxy","http://127.0.0.1:7890")])).as_deref(),
+                   Some("http://127.0.0.1:7890"));
+        assert!(proxy_for(&yt, env(&[("HTTPS_PROXY","http://127.0.0.1:7890"),
+                                     ("NO_PROXY",".googlevideo.com")])).is_none());
+        assert!(proxy_for(&yt, env(&[("HTTPS_PROXY","http://127.0.0.1:7890"),
+                                     ("no_proxy","googlevideo.com:443, example.org")])).is_none());
+        assert!(proxy_for(&yt, env(&[])).is_none());
+        // HTTP_PROXY must not leak into HTTPS requests.
+        assert!(proxy_for(&yt, env(&[("HTTP_PROXY","http://127.0.0.1:7890")])).is_none());
+    }
+    #[test]
+    fn proxy_targets_stay_public() {
+        assert!(proxy_target_ok(&address("https://rr1.googlevideo.com/a").unwrap()));
+        assert!(!proxy_target_ok(&address("http://127.0.0.1:8080/a").unwrap()));
+        assert!(!proxy_target_ok(&address("http://192.168.1.1/a").unwrap()));
+        assert!(!proxy_target_ok(&address("http://localhost/a").unwrap()));
+        assert!(!proxy_target_ok(&address("http://nas.local/a").unwrap()));
+        assert!(!proxy_target_ok(&address("http://intranet/a").unwrap()));
     }
 }

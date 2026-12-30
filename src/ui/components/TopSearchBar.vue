@@ -64,6 +64,7 @@ const hasMore = ref(false);
 const searchedOnce = ref(false);
 
 let requestToken = 0;
+let lastSearchedKeyword = '';
 
 const tauriEnv = computed(() => isTauriRuntime());
 
@@ -79,6 +80,7 @@ async function executeSearch(resetPage = true): Promise<void> {
     return;
   }
 
+  lastSearchedKeyword = q;
   const token = ++requestToken;
   if (resetPage) {
     page.value = 1;
@@ -97,7 +99,11 @@ async function executeSearch(resetPage = true): Promise<void> {
       if (resetPage) {
         trackResults.value = list;
       } else {
-        trackResults.value = [...trackResults.value, ...list];
+        const seen = new Set(trackResults.value.map((t) => trackKey(t)));
+        trackResults.value = [
+          ...trackResults.value,
+          ...list.filter((t) => !seen.has(trackKey(t))),
+        ];
       }
       page.value = targetPage;
       hasMore.value = list.length >= 15;
@@ -216,6 +222,19 @@ function onKeyDown(e: KeyboardEvent): void {
     searchInputRef.value?.blur();
   }
 }
+
+// 关键词被改动后，旧结果不能继续冒充新关键词的搜索结果
+watch(keyword, (next, prev) => {
+  if (next.trim() === prev.trim() || next.trim() === lastSearchedKeyword) return;
+  requestToken++;
+  loading.value = false;
+  loadingMore.value = false;
+  errorMsg.value = '';
+  searchedOnce.value = false;
+  trackResults.value = [];
+  playlistResults.value = [];
+  hasMore.value = false;
+});
 
 watch(
   () => appStore.historyIndex,
@@ -449,8 +468,8 @@ onBeforeUnmount(() => {
                     <button
                       type="button"
                       class="btn-icon"
-                      :disabled="isXimalayaPlatform(track.platform)"
-                      :title="isXimalayaPlatform(track.platform) ? '喜马拉雅节目禁止下载' : '下载'"
+                      v-if="!isXimalayaPlatform(track.platform)"
+                      title="下载"
                       @click="startDownloadTrack(track)"
                     >
                       <Icons name="download" :size="15" />

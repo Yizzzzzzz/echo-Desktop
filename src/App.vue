@@ -68,6 +68,8 @@ function handleGlobalShortcuts(e: KeyboardEvent): void {
     return;
   }
 
+  const targetEl = e.target instanceof HTMLElement ? e.target : null;
+  if (e.code === 'Space' && targetEl?.closest('button, a, [role="slider"]')) return;
   if (e.code === 'Space' && player.state.current) {
     e.preventDefault();
     void player

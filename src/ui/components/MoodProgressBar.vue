@@ -135,7 +135,7 @@ function jumpToChorus(startSec: number, e: MouseEvent): void {
         · {{ hoveredSpan.isPrimary ? '主高潮' : '高潮段' }}（{{ moodPreview.primary.label }}占位）
       </span>
       <span v-else-if="moodPreview" class="mood-tooltip-tag">
-        · {{ moodPreview.primary.label }}
+        · {{ moodPreview.primary.label }}（占位）
       </span>
     </div>
 

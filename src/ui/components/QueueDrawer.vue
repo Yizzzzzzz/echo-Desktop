@@ -15,6 +15,17 @@ const hasCurrentInQueue = computed(
 
 function removeAt(idx: number): void {
   if (idx < 0 || idx >= player.state.queue.length) return;
+  const wasCurrent = idx === player.state.index;
+  const remaining = player.state.queue.filter((_, i) => i !== idx);
+  if (wasCurrent) {
+    // 移除正在播放的曲目：切到原位置的下一首，没有则停止，不能让 index 指向别的歌
+    if (remaining.length) {
+      void playTrackList(remaining, Math.min(idx, remaining.length - 1));
+    } else {
+      void player.playTracks([]);
+    }
+    return;
+  }
   player.state.queue.splice(idx, 1);
   if (idx < player.state.index) {
     player.state.index -= 1;
@@ -23,8 +34,8 @@ function removeAt(idx: number): void {
 
 function clearQueue(): void {
   if (!player.state.queue.length) return;
-  player.state.queue = [];
-  player.state.index = -1;
+  // 通过 core 停止播放并清空，而不是只改 state 让当前曲目继续响、上下首失效
+  void player.playTracks([]);
   showToast('已清空播放队列', 'info');
 }
 
@@ -126,7 +137,7 @@ async function locateCurrent(): Promise<void> {
 .queue-backdrop {
   position: fixed;
   inset: 0 0 var(--playerbar-height) 0;
-  z-index: 85;
+  z-index: 110;
   background: rgba(0, 0, 0, 0.28);
   display: flex;
   justify-content: flex-end;

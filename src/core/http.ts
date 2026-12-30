@@ -31,15 +31,31 @@ export async function aes(text: string, secret: string, iv: string) {
   const key = await crypto.subtle.importKey('raw', utf.encode(secret), 'AES-CBC', false, ['encrypt'])
   return base64(new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-CBC', iv: utf.encode(iv) }, key, utf.encode(text))))
 }
+// Reject as soon as `signal` aborts, even when the underlying work (a Tauri
+// invoke, or a provider call that takes no signal) cannot be interrupted.
+// The underlying request may still finish in the background; callers are
+// never blocked on it. P0-03.
+export function abortable<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work
+  signal.throwIfAborted()
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason ?? Error('已取消'))
+    signal.addEventListener('abort', abort, { once: true })
+    work.then(
+      value => { signal.removeEventListener('abort', abort); resolve(value) },
+      error => { signal.removeEventListener('abort', abort); reject(error) }
+    )
+  })
+}
 export async function request(url: string, opts: RequestOptions = {}): Promise<Reply> {
   if (!validUrl(url)) throw Error('无效的 HTTP 地址')
   const { signal, ...options } = opts
   signal?.throwIfAborted()
   const headers = { 'User-Agent': mobile, ...opts.headers }
   if (native()) {
-    const response = await invoke<Reply>('http_request', { request: { url, ...options, headers } })
-    signal?.throwIfAborted()
-    return response
+    // Race the invoke against abort: Rust keeps running, but race
+    // cancellation and AbortSignal.timeout() unblock the caller at once.
+    return abortable(invoke<Reply>('http_request', { request: { url, ...options, headers } }), signal)
   }
   const controller = new AbortController()
   const abort = () => controller.abort()
@@ -54,7 +70,8 @@ export async function request(url: string, opts: RequestOptions = {}): Promise<R
       status: r.status, headers: Object.fromEntries(r.headers), cookies: [],
       body: opts.binary ? base64(new Uint8Array(await r.arrayBuffer())) : await r.text()
     }
-  } catch {
+  } catch (e) {
+    if (signal?.aborted) throw signal.reason ?? e
     throw Error('网页预览网络请求失败，跨域及自定义请求头需要桌面端')
   } finally {
     clearTimeout(timer)

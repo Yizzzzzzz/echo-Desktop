@@ -11,7 +11,6 @@ import { computed, ref } from 'vue';
 import { player } from '../../core';
 import {
   appStore,
-  broadcastTogetherState,
   connectTogetherRoom,
   disconnectTogetherRoom,
   showToast,
@@ -20,7 +19,8 @@ import { formatTime, getPlatformLabel } from '../utils/format';
 import CoverImage from '../components/CoverImage.vue';
 import Icons from '../components/Icons.vue';
 
-const serverInput = ref(appStore.together.server || appStore.settings.togetherServer);
+const savedServer = appStore.together.server || appStore.settings.togetherServer;
+const serverInput = ref(/example\.com/i.test(savedServer) ? '' : savedServer);
 const roomInput = ref(appStore.together.room || '');
 const nicknameInput = ref(appStore.together.nickname || appStore.settings.togetherNickname || 'Echo听友');
 const invitePasteInput = ref('');
@@ -39,32 +39,27 @@ const roleLabel = computed(() => {
   return '未入房';
 });
 
-function generateRoomCode(): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let out = '';
-  for (let i = 0; i < 6; i++) {
-    out += chars[Math.floor(Math.random() * chars.length)];
-  }
-  return out;
-}
-
 function handleCreateRoom(): void {
-  const code = roomInput.value.trim().toUpperCase() || generateRoomCode();
-  roomInput.value = code;
+  // core 契约：room 留空才是创建房间（服务器分配房间号）；
+  // 自行生成房间号再传入会被当作加入一个不存在的房间。
+  roomInput.value = '';
   connectTogetherRoom({
     server: serverInput.value,
-    room: code,
+    room: '',
     name: nicknameInput.value,
     role: 'host',
   });
 }
 
 function handleJoinRoom(): void {
-  const code = roomInput.value.trim().toUpperCase();
-  if (!code) {
+  const raw = roomInput.value.trim();
+  if (!raw) {
     showToast('请输入要加入的房间 ID，或在下方粘贴邀请信息', 'error');
     return;
   }
+  // echo:// 邀请链接原样交给 core 解析（含 secret，大小写敏感）；普通房间号才大写化
+  const isInvite = /^echo(?:-debug)?:\/\/listen-together\//i.test(raw);
+  const code = isInvite ? raw : raw.toUpperCase();
   roomInput.value = code;
   connectTogetherRoom({
     server: serverInput.value,
@@ -80,7 +75,14 @@ function handleParseInvite(): void {
     showToast('请先粘贴一起听邀请信息', 'error');
     return;
   }
-  const roomMatch = raw.match(/房间\s*([A-Z0-9]{4,12})/i) || raw.match(/room=([A-Z0-9]{4,12})/i);
+  if (/^echo(?:-debug)?:\/\/listen-together\//i.test(raw)) {
+    roomInput.value = raw;
+    invitePasteInput.value = '';
+    showToast('已识别邀请链接，点击「加入房间」即可连接', 'success');
+    return;
+  }
+  const roomMatch =
+    raw.match(/房间\s*([A-Z0-9]{4,12})/i) || raw.match(/room(?:Id)?=([A-Z0-9]{4,12})/i);
   const serverMatch = raw.match(/(wss?:\/\/[^\s，。]+|https?:\/\/[^\s，。]+)/i);
   if (serverMatch) {
     serverInput.value = serverMatch[1];
@@ -96,7 +98,11 @@ function handleParseInvite(): void {
 
 async function copyInvite(): Promise<void> {
   if (!appStore.together.room) return;
-  const text = `${appStore.together.nickname} 邀请你在 Echo 中加入一起听房间 ${appStore.together.room}（服务器：${appStore.together.server}）。复制后打开 Echo 加入。`;
+  const params = new URLSearchParams({ roomId: appStore.together.room });
+  if (appStore.together.server) params.set('baseUrl', appStore.together.server);
+  if (appStore.together.joinSecret) params.set('secret', appStore.together.joinSecret);
+  const link = `echo://listen-together/join?${params.toString()}`;
+  const text = `${appStore.together.nickname} 邀请你在 Echo 中加入一起听房间 ${appStore.together.room}：${link}`;
   try {
     await navigator.clipboard.writeText(text);
     showToast('邀请信息已复制到剪贴板', 'success');
@@ -169,7 +175,7 @@ function handleLeaveRoom(): void {
             type="text"
             class="input"
             :disabled="appStore.together.connected"
-            placeholder="示例：wss://your-worker.example.com"
+            placeholder="留空使用默认服务器，或填写 wss:// / https:// 地址"
           />
           <p v-if="isInsecureServer" class="warn-hint">
             当前使用非加密协议（ws:// 或 http://），房间凭据和播放状态可能被读取，建议使用 wss:// 或 https://。
@@ -177,7 +183,7 @@ function handleLeaveRoom(): void {
         </div>
 
         <div class="field">
-          <label class="field-label">房间 ID（留空创建时自动生成 6 位大写字母数字）</label>
+          <label class="field-label">房间 ID（加入时填写；创建房间由服务器分配）</label>
           <div class="room-row">
             <input
               v-model="roomInput"
@@ -187,14 +193,6 @@ function handleLeaveRoom(): void {
               placeholder="例如：ECHO88"
               style="text-transform: uppercase"
             />
-            <button
-              v-if="!appStore.together.connected"
-              type="button"
-              class="btn btn-outline"
-              @click="roomInput = generateRoomCode()"
-            >
-              随机生成
-            </button>
           </div>
         </div>
 
@@ -222,10 +220,7 @@ function handleLeaveRoom(): void {
               <Icons name="copy" :size="15" />
               复制邀请信息
             </button>
-            <button type="button" class="btn btn-tonal" @click="broadcastTogetherState('sync')">
-              <Icons name="refresh" :size="15" />
-              立即同步当前进度
-            </button>
+            <span class="badge">播放状态自动同步</span>
             <button type="button" class="btn btn-danger" @click="handleLeaveRoom">
               离开房间
             </button>
@@ -248,21 +243,6 @@ function handleLeaveRoom(): void {
           </div>
         </div>
 
-        <!-- 房主同步开关 -->
-        <div class="setting-row">
-          <div>
-            <div class="setting-name">允许听众操作</div>
-            <div class="setting-desc">允许听众广播切歌、播放暂停和拖动进度</div>
-          </div>
-          <button
-            type="button"
-            class="switch"
-            :class="{ checked: appStore.together.allowListenerControl }"
-            @click="appStore.together.allowListenerControl = !appStore.together.allowListenerControl"
-          >
-            <span class="switch-thumb" />
-          </button>
-        </div>
       </section>
 
       <!-- 右栏：当前同步状态、成员列表与日志 -->

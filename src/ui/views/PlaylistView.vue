@@ -180,11 +180,11 @@ function handlePrimaryPlay(): void {
 
 async function handleJumpEpisode(): Promise<void> {
   const num = Number.parseInt(String(jumpInput.value ?? '').trim(), 10);
-  if (!Number.isFinite(num) || num < 1 || num > displayedTracks.value.length) {
-    showToast(`请输入 1 到 ${displayedTracks.value.length} 之间的分集序号`, 'error');
+  if (!Number.isFinite(num) || num < 1 || num > baseTracks.value.length) {
+    showToast(`请输入 1 到 ${baseTracks.value.length} 之间的分集序号`, 'error');
     return;
   }
-  const target = displayedTracks.value[num - 1];
+  const target = baseTracks.value[num - 1];
   const k = trackKey(target);
   await nextTick();
   const row = listContainerRef.value?.querySelector(`[data-track-key="${CSS.escape(k)}"]`);
@@ -578,8 +578,8 @@ function handleDeletePlaylist(): void {
           <button
             type="button"
             class="btn-icon"
-            :disabled="isXimalayaPlatform(track.platform)"
-            :title="isXimalayaPlatform(track.platform) ? '喜马拉雅节目禁止下载' : '下载'"
+            v-if="!isXimalayaPlatform(track.platform)"
+            title="下载"
             @click="startDownloadTrack(track)"
           >
             <Icons name="download" :size="15" />
