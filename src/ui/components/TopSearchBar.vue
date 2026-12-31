@@ -857,18 +857,6 @@ onBeforeUnmount(() => {
   -webkit-app-region: drag;
 }
 
-.topbar::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 1px;
-  background: var(--border);
-  opacity: 0.55;
-  pointer-events: none;
-}
-
 .topbar-left,
 .search-anchor,
 .search-dropdown,

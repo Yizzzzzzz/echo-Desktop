@@ -2,8 +2,8 @@
 /**
  * 左侧可收起导航栏：
  * 1. 无单独搜索页、无自定义音源入口（自定义音源只在设置里）
- * 2. 展开态：品牌标识 / 主导航（首页、我的、探索、本地和下载）/ 独立分组（我喜欢 + 固定歌单）/ 可折叠歌单区（平文字「自建歌单 | 收藏歌单」切换 + 右侧 + 行内真新建）
- * 3. 收起态：顶部 logo、首页、音乐、分隔线、+（真新建歌单）；底部头像 → 一起听 → 听歌统计 → 设置 → 展开
+ * 2. 展开态：品牌标识 / 主导航（首页、探索、我的音乐）/ 独立分组（我喜欢、本地和下载 + 固定歌单）/ 可折叠歌单区（平文字「自建歌单 | 收藏歌单」切换 + 右侧 + 行内真新建）
+ * 3. 收起态：顶部 logo、首页、探索、我的音乐、分隔线、我喜欢、本地和下载、+（真新建歌单）；底部头像 → 一起听 → 听歌统计 → 设置 → 展开
  * 4. 底部固定顺序不重排：一起听 (0) → 听歌统计 (1) → 设置 (2) → 收起/展开 (3)，展开横排左到右、收起竖排上到下连续平滑移动
  * 5. 账号卡位于底部按钮上方，真实头像/用户名（无登录态用占位），点击打开各平台扫码登录弹窗
  */
@@ -183,7 +183,7 @@ onBeforeUnmount(() => {
 
     <!-- 中部导航区：收起态图标轨 + 展开态主导航、喜欢与固定、本地歌单 -->
     <div class="rail-middle">
-      <!-- 收起态顶部快捷导航：首页、探索、我的音乐、本地和下载、分隔线、+（新建歌单） -->
+      <!-- 收起态顶部快捷导航：首页、探索、我的音乐、分隔线、我喜欢、本地和下载、+（新建歌单） -->
       <nav
         class="rail-compact-nav"
         aria-label="收起态快捷导航"
@@ -223,17 +223,6 @@ onBeforeUnmount(() => {
           <Icons name="library" :size="19" />
         </button>
 
-        <button
-          type="button"
-          class="rail-compact-btn"
-          :aria-current="route.name === 'library' && route.tab === 'downloads' ? 'page' : undefined"
-          title="本地和下载"
-          aria-label="本地和下载"
-          @click="navigate({ name: 'library', tab: 'downloads' })"
-        >
-          <Icons name="download" :size="19" />
-        </button>
-
         <div class="rail-compact-divider" aria-hidden="true" />
 
         <button
@@ -245,6 +234,17 @@ onBeforeUnmount(() => {
           @click="navigate({ name: 'liked' })"
         >
           <Icons name="heart" :size="19" />
+        </button>
+
+        <button
+          type="button"
+          class="rail-compact-btn"
+          :aria-current="route.name === 'library' && route.tab === 'downloads' ? 'page' : undefined"
+          title="本地和下载"
+          aria-label="本地和下载"
+          @click="navigate({ name: 'library', tab: 'downloads' })"
+        >
+          <Icons name="download" :size="19" />
         </button>
 
         <button
@@ -305,6 +305,25 @@ onBeforeUnmount(() => {
                   <span class="nav-label">我的音乐</span>
                 </button>
               </li>
+            </ul>
+          </nav>
+
+          <!-- 独立分类（横线隔开）：我喜欢 + 本地和下载 + 固定的第三方平台歌单与收藏 -->
+          <section class="rail-pinned-section" aria-label="我喜欢、本地和下载与固定歌单">
+            <ul class="nav-list">
+              <li>
+                <button
+                  type="button"
+                  class="nav-btn"
+                  :aria-current="route.name === 'liked' ? 'page' : undefined"
+                  title="我喜欢"
+                  @click="navigate({ name: 'liked' })"
+                >
+                  <Icons name="heart" :size="18" />
+                  <span class="nav-label">我喜欢</span>
+                  <span class="nav-count tabular">{{ appStore.likedTracks.length }}</span>
+                </button>
+              </li>
 
               <li>
                 <button
@@ -319,25 +338,6 @@ onBeforeUnmount(() => {
                   <span v-if="activeDownloadsCount > 0" class="nav-count tabular">
                     {{ activeDownloadsCount }}
                   </span>
-                </button>
-              </li>
-            </ul>
-          </nav>
-
-          <!-- 独立分类（横线隔开）：我喜欢 + 固定的第三方平台歌单与收藏 -->
-          <section class="rail-pinned-section" aria-label="我喜欢与固定歌单">
-            <ul class="nav-list">
-              <li>
-                <button
-                  type="button"
-                  class="nav-btn"
-                  :aria-current="route.name === 'liked' ? 'page' : undefined"
-                  title="我喜欢"
-                  @click="navigate({ name: 'liked' })"
-                >
-                  <Icons name="heart" :size="18" />
-                  <span class="nav-label">我喜欢</span>
-                  <span class="nav-count tabular">{{ appStore.likedTracks.length }}</span>
                 </button>
               </li>
 

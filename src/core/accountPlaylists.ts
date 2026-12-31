@@ -71,6 +71,15 @@ export async function biliFolders(headers: Fields, checkAccount?: () => void, co
   return collected ? [...created, ...await folders(true)] : created
 }
 
+function isRow(value: unknown): value is Row {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+function integer(value: unknown) {
+  if (typeof value === 'string' && /^-?\d+$/.test(value.trim())) value = Number(value)
+  return typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined
+}
+
 export function qqAccount(headers: Fields) {
   const { uin, authst, tmeLoginType, values } = qqCredentials(cookieFields(headers.Cookie || ''))
   const comm = { g_tk: 5381, platform: 'yqq', ct: 24, cv: 4747474, uin, authst, tmeLoginType }
@@ -80,69 +89,131 @@ export function qqAccount(headers: Fields) {
       method: 'POST', body: JSON.stringify({ comm, req: { module, method, param } }), redirect: false,
       headers: { ...headers, 'Content-Type': 'application/json; charset=utf-8' }
     })
-    const detailCode = method === 'GetLoginUserInfo' ? Number(root.req?.data?.code ?? 0) : 0
-    if (Number(root.code ?? 0) !== 0 || root.req?.code == null || +root.req.code !== 0 || !root.req.data || detailCode !== 0) {
-      const code = detailCode || root.req?.code || root.code
-      const msg = root.req?.msg || root.req?.data?.errMsg || root.req?.data?.errtip || root.req?.data?.msg || root.message || '请检查登录状态'
-      throw Error('QQ 音乐 ' + method + ' 失败 ' + code + ' ' + msg)
+    const scene = 'QQ 音乐 ' + method
+    function checkCode(node: Row, field: string) {
+      const code = integer(node.code)
+      if (code === 0) return
+      const msg = [node, root.req?.data, root.req, root].filter(isRow)
+        .flatMap(r => [r.msg, r.message, r.errMsg, r.errtip]).find(v => typeof v === 'string' && v.trim())
+      const reason = code == null ? field + ' 缺失或无效' : field + '=' + code
+      throw Error(scene + ' 失败（' + reason + '）' + (msg || ''))
     }
+    if (root.code !== undefined) checkCode(root, 'code')
+    if (!isRow(root.req)) throw Error(scene + ' 响应缺少 req')
+    checkCode(root.req, 'req.code')
+    if (!isRow(root.req.data)) throw Error(scene + ' 响应缺少 req.data')
+    if (root.req.data.code !== undefined) checkCode(root.req.data, 'req.data.code')
     return root.req.data
   }
   return { request, uin }
 }
 
-function rows(data: Row, depth = 0): Row[] | undefined {
-  if (depth > 4) return
-  for (const key of ['v_playlist', 'playlist', 'list', 'disslist', 'v_fav_playlist', 'fav_playlist', 'diss_list', 'cdlist', 'v_diss', 'playlists']) {
-    if (Array.isArray(data[key])) return data[key]
-  }
-  for (const key of ['mymusic', 'mydiss', 'data', 'info', 'fav', 'favorite']) {
-    const child = data[key] && rows(data[key], depth + 1)
-    if (child) return child
-  }
-  if (Number(data.total ?? data.total_num ?? data.totalNum ?? data.sum ?? data.count) === 0) return []
+const containers = ['mymusic', 'mydiss', 'data', 'info', 'fav', 'favorite']
+const playlistKeys = ['v_playlist', 'playlist', 'disslist', 'v_fav_playlist', 'fav_playlist', 'diss_list', 'cdlist', 'v_diss', 'playlists']
+
+function playlistParts(item: Row) {
+  return [item, item.info, item.base, item.baseInfo, item.base_info, item.playlist, item.playlistInfo,
+    item.playlist_info, item.dissInfo, item.diss_info, item.extra, item.dirInfo, item.dir_info, item.data].filter(isRow)
 }
 
-function summary(item: Row): PlaylistResult | undefined {
-  if (!item || typeof item !== 'object') return
-  const parts = [item, item.info, item.base, item.baseInfo, item.base_info, item.playlist, item.playlistInfo,
-    item.playlist_info, item.dissInfo, item.diss_info, item.dirInfo, item.dir_info, item.data].filter(Boolean)
-  const pick = (...keys: string[]) => parts.flatMap(p => keys.map(k => p[k])).find(v => v != null && String(v).trim())
-  const positive = (...keys: string[]) => parts.flatMap(p => keys.map(k => Number(p[k])))
-    .find(n => Number.isSafeInteger(n) && n > 0) ?? 0
+function hasPlaylistIdentity(item: unknown) {
+  return isRow(item) && playlistParts(item).some(part =>
+    ['tid', 'disstid', 'dissid', 'dirid', 'dir_id'].some(key => (integer(part[key]) ?? 0) > 0))
+}
+
+type PlaylistPage = { items: unknown[], rawCount: number, total: number | undefined }
+
+function rows(data: Row): PlaylistPage | undefined {
+  const rank = { root: 0, container: 1, inferred: 2, recursive: 3 }
+  const candidates: (PlaylistPage & { rank: number })[] = []
+  let empty: PlaylistPage | undefined
+
+  function visit(node: Row, depth: number, trusted: boolean, parentTotal?: number) {
+    if (depth > 4) return
+    const total = ['total', 'total_num', 'totalNum', 'sum', 'count']
+      .map(key => integer(node[key])).find(n => n != null && n >= 0) ?? parentTotal
+    if (trusted && total === 0) empty ??= { items: [], rawCount: 0, total }
+    const directRank = depth === 0 ? rank.root : trusted ? rank.container : rank.recursive
+    for (const key of playlistKeys) {
+      const items = node[key]
+      if (Array.isArray(items)) candidates.push({ rank: directRank, items, rawCount: items.length, total })
+    }
+    // A generic list can use plain IDs only along a known path from the page root.
+    if (trusted && Array.isArray(node.list)) {
+      candidates.push({ rank: directRank, items: node.list, rawCount: node.list.length, total })
+    }
+    const entries = Object.entries(node)
+    for (const [key, value] of entries) {
+      if (!Array.isArray(value) || playlistKeys.includes(key) || (trusted && key === 'list')) continue
+      // One playlist identity qualifies the whole array. Summary parsing handles each row.
+      if (value.some(hasPlaylistIdentity)) {
+        candidates.push({ rank: trusted ? rank.inferred : rank.recursive, items: value, rawCount: value.length, total })
+        break
+      }
+    }
+    for (const key of containers) {
+      if (isRow(node[key])) visit(node[key], depth + 1, trusted, total)
+    }
+    for (const [key, value] of entries) {
+      if (isRow(value) && !containers.includes(key)) visit(value, depth + 1, false, total)
+    }
+  }
+  visit(data, 0, true)
+  // Stable sorting preserves discovery order within each rank. Empty pages are fallbacks only.
+  candidates.sort((a, b) => a.rank - b.rank)
+  return candidates.find(page => page.rawCount) ?? candidates[0] ?? empty
+}
+
+function summary(item: unknown): PlaylistResult | undefined {
+  if (!isRow(item)) return
+  const parts = playlistParts(item)
+  const values = (...keys: string[]) => parts.flatMap(p => keys.map(k => p[k]))
+  const text = (v: unknown) => typeof v === 'string' && v.trim() && v.trim().toLowerCase() !== 'null'
+  const positive = (...keys: string[]) => values(...keys).map(integer).find(n => n != null && n > 0) ?? 0
   const dir = positive('dirid', 'dir_id')
   const id = positive('tid', 'disstid', 'id', 'dissid')
-  const title = clean(pick('name', 'title', 'diss_name', 'dissname', 'dirName', 'dir_name'))
+  const title = clean(values('name', 'title', 'diss_name', 'dissname', 'dirName', 'dir_name').find(text))
   if (!title || (!id && !dir)) return
-  const count = Number(pick('song_cnt', 'songnum', 'songNum', 'song_num', 'song_count', 'songCount', 'songCnt', 'total_song_num', 'trackCount'))
-  const pic = pick('picurl', 'picUrl', 'pic_url', 'logo', 'cover', 'coverUrl', 'cover_url', 'pic', 'imgurl')
+  // Prefer a nested song count to a generic outer count, including an explicit zero.
+  const countParts = [...parts, ...[item.songInfo, item.song_info, item.songlist, item.songList].filter(isRow)]
+  const trackCount = ['song_cnt', 'songnum', 'songNum', 'song_num', 'song_count', 'songCount', 'songCnt',
+    'total_song_num', 'trackCount', 'track_count', 'total', 'count', 'num']
+    .flatMap(key => countParts.map(p => integer(p[key]))).find(n => n != null && n >= 0)
+  const pic = values('picurl', 'picUrl', 'pic_url', 'logo', 'cover', 'coverUrl', 'cover_url', 'pic',
+    'imgurl', 'imgUrl', 'diss_cover', 'dir_picurl', 'dirPicUrl', 'dir_pic_url')
+    .map(v => isRow(v) ? [v.url, v.picurl, v.picUrl, v.default_url].find(text) : v).find(text)
   // RemotePlaylistRef persists a single opaque id. Keep both CgiGetDiss arguments.
   return { platform: 'qq', id: dir > 0 ? id + ':' + dir : String(id), title,
-    cover: cover(typeof pic === 'object' ? pic.url || pic.picurl || pic.picUrl || pic.default_url : pic),
-    trackCount: count >= 0 ? count : undefined }
+    cover: cover(pic), trackCount }
 }
 
 export async function qqPlaylists(headers: Fields, checkAccount?: () => void) {
   const { request, uin } = qqAccount(headers)
   const playlists = new Map<string, AccountPlaylist>()
-  function append(data: Row, kind: 'created' | 'favorite') {
-    const raw = rows(data)
-    if (!raw) throw Error('QQ 音乐未返回歌单列表')
-    const parsed = raw.map(summary).filter((item): item is PlaylistResult => !!item)
-    if (raw.length && !parsed.length) throw Error('QQ 音乐歌单格式异常')
+  function append(data: Row, kind: 'created' | 'favorite', offset = 0, knownTotal?: number) {
+    const scene = kind === 'created' ? '自建歌单' : '收藏歌单'
+    const page = rows(data)
+    if (!page) throw Error('QQ 音乐未返回歌单列表（' + scene + ' req.data）')
+    const { items, rawCount, total = knownTotal } = page
+    if (!rawCount && total != null && total > offset) throw Error('QQ 音乐' + scene + '返回空页，已读取 ' + offset + '/' + total)
+    const parsed = items.map(summary).filter((item): item is PlaylistResult => !!item)
+    if (rawCount && !parsed.length) throw Error('QQ 音乐歌单格式异常（' + scene + '缺少有效 ID 或名称）')
     for (const item of parsed) playlists.set(kind + ':' + item.id, {
       ...item, kind: kind === 'created' && (item.id.endsWith(':201') || /^我喜欢(的音乐)?$/.test(item.title)) ? 'liked' : kind
     })
-    return raw.length
+    return { rawCount, total }
   }
   append(await request('music.musicasset.PlaylistBaseRead', 'GetPlaylistByUin', { uin }), 'created')
+  let knownTotal: number | undefined
   for (let offset = 0, page = 0; page < 100; page++) {
     checkAccount?.()
     const before = playlists.size
-    const count = append(await request('music.musicasset.PlaylistFavRead', 'GetPlaylistFavInfo', { uin, offset, size: 50 }), 'favorite')
-    if (count < 50) return [...playlists.values()]
+    const data = await request('music.musicasset.PlaylistFavRead', 'GetPlaylistFavInfo', { uin, offset, size: 50 })
+    const { rawCount, total } = append(data, 'favorite', offset, knownTotal)
+    if (rawCount < 50) return [...playlists.values()]
     if (playlists.size === before) throw Error('QQ 音乐收藏歌单分页重复')
-    offset += count
+    knownTotal = total
+    offset += rawCount
   }
   throw Error('QQ 音乐收藏歌单未能完整加载')
 }

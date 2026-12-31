@@ -324,7 +324,6 @@ const showKindSwitch = computed(
 );
 
 function platformTabLabel(pid: PlatformId): string {
-  if (pid === 'bilibili') return '哔哩哔哩 · 收藏';
   return getPlatformLabel(pid);
 }
 
