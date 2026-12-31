@@ -187,17 +187,22 @@ test.each([
 
 test('QQ sync rejects a missing payload or an unrelated array and retains the HTTP status', async () => {
   fetch.mockResolvedValueOnce(Response.json({ code: 0, req: { code: 0 } }))
+  qqReply({ total: 0 })
   await expect(syncAccountPlaylists('qq')).rejects.toThrow(/GetPlaylistByUin.*req\.data/)
   qqReply({ total: 1, result: { users: [{ id: 4, name: '用户' }] } })
+  qqReply({ total: 0 })
   await expect(syncAccountPlaylists('qq')).rejects.toThrow('未返回歌单列表')
   fetch.mockResolvedValueOnce(new Response('', { status: 403 }))
+  qqReply({ total: 0 })
   await expect(syncAccountPlaylists('qq')).rejects.toThrow('HTTP 403')
 })
 
 test('QQ sync only accepts an empty page when it does not contradict the reported total', async () => {
   qqReply({ total: '' })
+  qqReply({ total: 0 })
   await expect(syncAccountPlaylists('qq')).rejects.toThrow('未返回歌单列表')
   qqReply({ v_playlist: [], total: 2 })
+  qqReply({ total: 0 })
   await expect(syncAccountPlaylists('qq')).rejects.toThrow('自建歌单返回空页')
   qqReply({ total: 0 })
   qqReply({ v_custom_fav: favorites, total: 50 })
@@ -209,6 +214,7 @@ test.each([
   { fav: { list: [], total: 2 } },
   { fav: { list: [], total: 'bad', total_num: '2' } },
   { favorite: { total: 2, data: { list: [] } } },
+  { total: 2, info: { list: [], count: 0 } },
   { total: 2, result: { v_fav_playlist: [] }, info: { count: 0 } }
 ])('QQ sync checks the favorite list against its own or an ancestor total (%#)', async data => {
   qqReply({ v_playlist: [] })
@@ -218,6 +224,7 @@ test.each([
 
 test('QQ sync skips invalid total aliases and accepts explicit zero totals without arrays', async () => {
   qqReply({ v_playlist: [], total: '', total_num: 2 })
+  qqReply({ total: 0 })
   await expect(syncAccountPlaylists('qq')).rejects.toThrow('自建歌单返回空页，已读取 0/2')
   qqReply({ total: '', total_num: 0 })
   qqReply({ fav: { total: 0 } })
@@ -241,6 +248,16 @@ test('QQ sync retains the favorite total when the next empty page omits it', asy
   qqReply({ v_fav_playlist: [] })
   expect(await syncAccountPlaylists('qq')).toHaveLength(50)
   expect(fetch).toHaveBeenCalledTimes(6)
+})
+
+test('QQ does not mistake a nested zero or a conflicting later total for an empty account', async () => {
+  qqReply({ total: 2, info: { count: 0 } })
+  qqReply({ total: 0 })
+  await expect(syncAccountPlaylists('qq')).rejects.toThrow(/自建歌单.*未返回歌单列表/)
+  qqReply({ total: 0 })
+  qqReply({ v_fav_playlist: favorites, total: 51 })
+  qqReply({ total: 0 })
+  await expect(syncAccountPlaylists('qq')).rejects.toThrow(/收藏歌单第 2 页.*50\/51/)
 })
 
 test('QQ rejects repeated full pages and malformed favorite responses', async () => {
@@ -278,4 +295,38 @@ test('Bilibili stops after nav on expiry or account switch, and tolerates null f
   expect(fetch).toHaveBeenCalledTimes(2)
   fetch.mockResolvedValueOnce(Response.json({ code: 0, data: null }))
   expect(await playlistTracks('bilibili', '123')).toEqual([])
+})
+
+test.each([
+  ['qqmusic_uin=o0042; uin=o51; p_uin=63; musicid=88; wxuin=99; tmeLoginType=1', '42', '1'],
+  ['uin=O0051; p_uin=63; musicid=88; wxuin=99; tmeLoginType=invalid', '51', '2'],
+  ['p_uin=63; wxuin=99; musicid=88', '63', '2'],
+  ['wxuin=99; musicid=88', '99', '2']
+])('QQ restores the mobile cookie ID order on both playlist calls (%#)', async (cookie, uin, tmeLoginType) => {
+  saveAccount({ platform: 'qq', cookie: cookie + '; qm_keyst=abc==' })
+  qqReply({ list: [] })
+  qqReply({ total: 0 })
+  await syncAccountPlaylists('qq')
+  for (const i of [0, 1]) {
+    expect(body(i)).toMatchObject({ comm: { uin, tmeLoginType }, req: { param: { uin } } })
+    const sent = new Headers(fetch.mock.calls[i][1].headers).get('cookie')?.split('; ')
+    expect(sent).toEqual(expect.arrayContaining(['uin=o' + uin, 'qqmusic_uin=' + uin, 'tmeLoginType=' + tmeLoginType]))
+  }
+})
+
+test('QQ reports the missing login field before sending requests and does not expose the credential', async () => {
+  saveAccount({ platform: 'qq', cookie: 'p_skey=secret; skey=backup; uin=o42' })
+  await expect(syncAccountPlaylists('qq')).rejects.toThrow(/登录凭据.*qm_keyst/)
+  saveAccount({ platform: 'qq', cookie: 'qm_keyst=secret; uin=o0' })
+  await expect(syncAccountPlaylists('qq')).rejects.toThrow(/^QQ 音乐登录凭据缺少有效 musicid\/uin，请重新登录$/)
+  expect(fetch).not.toHaveBeenCalled()
+})
+
+test('QQ account changes take precedence over partial playlists and prevent the next request', async () => {
+  fetch.mockImplementationOnce(async () => {
+    removeAccount('qq')
+    return new Response('', { status: 403 })
+  })
+  await expect(syncAccountPlaylists('qq')).rejects.toThrow('账号已切换')
+  expect(fetch).toHaveBeenCalledTimes(1)
 })

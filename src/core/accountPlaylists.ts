@@ -1,6 +1,6 @@
 import { cookieFields, cookieHeader, qqCredentials, windows } from './credentials'
 import type { Fields, PlaylistResult, AccountPlaylist } from './types'
-import { clean, cover, json, query, type Row } from './http'
+import { clean, cover, json, parse, query, request as httpRequest, type Reply, type Row } from './http'
 
 export async function biliFolders(headers: Fields, checkAccount?: () => void, collected = false): Promise<AccountPlaylist[]> {
   if (!headers.Cookie) throw Error('请先登录 B 站以搜索自己的收藏夹')
@@ -80,30 +80,44 @@ function integer(value: unknown) {
   return typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined
 }
 
+export const qqMusicuEndpoint = 'https://u.y.qq.com/cgi-bin/musicu.fcg'
+
+export function qqMusicuData(reply: Reply, scene: string, exchange = false): Row {
+  if (reply.status < 200 || reply.status >= 300) throw Error(scene + ' HTTP ' + reply.status)
+  if (!reply.body.trim()) throw Error(scene + ' 响应为空')
+  let root: Row
+  try { root = parse(reply.body, qqMusicuEndpoint) }
+  catch { throw Error(scene + ' 响应格式异常，无法解析 JSON') }
+  function checkCode(node: Row, field: string) {
+    const code = integer(node.code)
+    if (code === 0) return
+    const msg = [node, root.req?.data, root.req, root].filter(isRow)
+      .flatMap(r => [r.msg, r.message, r.errMsg, r.errtip, r.errTip2]).find(v => typeof v === 'string' && v.trim())
+    const reason = code == null ? field + ' 缺失或无效' : field + '=' + code
+    const hint = !exchange && (code === 10006 || code === 1000 || code === 1001) ? '，请重新登录 QQ 音乐' : ''
+    throw Error(scene + ' 失败（' + reason + '）' + (msg || '') + hint)
+  }
+  if (exchange || root.code !== undefined) checkCode(root, 'code')
+  if (!isRow(root.req)) throw Error(scene + ' 响应缺少 req')
+  checkCode(root.req, 'req.code')
+  if (!isRow(root.req.data)) throw Error(scene + ' 响应缺少 req.data')
+  if (root.req.data.code !== undefined) checkCode(root.req.data, 'req.data.code')
+  return root.req.data
+}
+
+const errorMessage = (err: unknown) => err instanceof Error ? err.message : String(err)
+
 export function qqAccount(headers: Fields) {
   const { uin, authst, tmeLoginType, values } = qqCredentials(cookieFields(headers.Cookie || ''))
   const comm = { g_tk: 5381, platform: 'yqq', ct: 24, cv: 4747474, uin, authst, tmeLoginType }
   headers = { ...headers, Cookie: cookieHeader(values), 'User-Agent': windows }
   async function request(module: string, method: string, param: Row): Promise<Row> {
-    const root = await json('https://u.y.qq.com/cgi-bin/musicu.fcg', {
+    const scene = 'QQ 音乐 ' + method
+    const reply = await httpRequest(qqMusicuEndpoint, {
       method: 'POST', body: JSON.stringify({ comm, req: { module, method, param } }), redirect: false,
       headers: { ...headers, 'Content-Type': 'application/json; charset=utf-8' }
-    })
-    const scene = 'QQ 音乐 ' + method
-    function checkCode(node: Row, field: string) {
-      const code = integer(node.code)
-      if (code === 0) return
-      const msg = [node, root.req?.data, root.req, root].filter(isRow)
-        .flatMap(r => [r.msg, r.message, r.errMsg, r.errtip]).find(v => typeof v === 'string' && v.trim())
-      const reason = code == null ? field + ' 缺失或无效' : field + '=' + code
-      throw Error(scene + ' 失败（' + reason + '）' + (msg || ''))
-    }
-    if (root.code !== undefined) checkCode(root, 'code')
-    if (!isRow(root.req)) throw Error(scene + ' 响应缺少 req')
-    checkCode(root.req, 'req.code')
-    if (!isRow(root.req.data)) throw Error(scene + ' 响应缺少 req.data')
-    if (root.req.data.code !== undefined) checkCode(root.req.data, 'req.data.code')
-    return root.req.data
+    }).catch(err => { throw Error(scene + ' 请求失败，' + errorMessage(err)) })
+    return qqMusicuData(reply, scene)
   }
   return { request, uin }
 }
@@ -130,8 +144,10 @@ function rows(data: Row): PlaylistPage | undefined {
 
   function visit(node: Row, depth: number, trusted: boolean, parentTotal?: number) {
     if (depth > 4) return
-    const total = ['total', 'total_num', 'totalNum', 'sum', 'count']
+    const reported = ['total', 'total_num', 'totalNum', 'sum', 'count']
       .map(key => integer(node[key])).find(n => n != null && n >= 0) ?? parentTotal
+    // An unrelated info.count=0 must not turn a positive page total into an empty success.
+    const total = reported === 0 && parentTotal ? parentTotal : reported
     if (trusted && total === 0) empty ??= { items: [], rawCount: 0, total }
     const directRank = depth === 0 ? rank.root : trusted ? rank.container : rank.recursive
     for (const key of playlistKeys) {
@@ -187,6 +203,16 @@ function summary(item: unknown): PlaylistResult | undefined {
     cover: cover(pic), trackCount }
 }
 
+// Strict callers (search, favorite checks) must never treat incomplete data as
+// a complete list. The library can render the successful parts with this error.
+export class QQPlaylistSyncError extends Error {
+  readonly items: AccountPlaylist[]
+  constructor(message: string, items: AccountPlaylist[]) {
+    super(message)
+    this.items = items
+  }
+}
+
 export async function qqPlaylists(headers: Fields, checkAccount?: () => void) {
   const { request, uin } = qqAccount(headers)
   const playlists = new Map<string, AccountPlaylist>()
@@ -194,8 +220,9 @@ export async function qqPlaylists(headers: Fields, checkAccount?: () => void) {
     const scene = kind === 'created' ? '自建歌单' : '收藏歌单'
     const page = rows(data)
     if (!page) throw Error('QQ 音乐未返回歌单列表（' + scene + ' req.data）')
-    const { items, rawCount, total = knownTotal } = page
-    if (!rawCount && total != null && total > offset) throw Error('QQ 音乐' + scene + '返回空页，已读取 ' + offset + '/' + total)
+    const { items, rawCount } = page
+    const total = Math.max(page.total ?? 0, knownTotal ?? 0)
+    if (!rawCount && total > offset) throw Error('QQ 音乐' + scene + '返回空页，已读取 ' + offset + '/' + total)
     const parsed = items.map(summary).filter((item): item is PlaylistResult => !!item)
     if (rawCount && !parsed.length) throw Error('QQ 音乐歌单格式异常（' + scene + '缺少有效 ID 或名称）')
     for (const item of parsed) playlists.set(kind + ':' + item.id, {
@@ -203,17 +230,32 @@ export async function qqPlaylists(headers: Fields, checkAccount?: () => void) {
     })
     return { rawCount, total }
   }
-  append(await request('music.musicasset.PlaylistBaseRead', 'GetPlaylistByUin', { uin }), 'created')
-  let knownTotal: number | undefined
-  for (let offset = 0, page = 0; page < 100; page++) {
-    checkAccount?.()
-    const before = playlists.size
-    const data = await request('music.musicasset.PlaylistFavRead', 'GetPlaylistFavInfo', { uin, offset, size: 50 })
-    const { rawCount, total } = append(data, 'favorite', offset, knownTotal)
-    if (rawCount < 50) return [...playlists.values()]
-    if (playlists.size === before) throw Error('QQ 音乐收藏歌单分页重复')
-    knownTotal = total
-    offset += rawCount
+  const failures: string[] = []
+  try {
+    append(await request('music.musicasset.PlaylistBaseRead', 'GetPlaylistByUin', { uin }), 'created')
+  } catch (err) {
+    failures.push('自建歌单加载失败，' + errorMessage(err))
   }
-  throw Error('QQ 音乐收藏歌单未能完整加载')
+  let offset = 0
+  let knownTotal: number | undefined
+  for (let page = 1; page <= 100; page++) {
+    checkAccount?.()
+    try {
+      const before = playlists.size
+      const data = await request('music.musicasset.PlaylistFavRead', 'GetPlaylistFavInfo', { uin, offset, size: 50 })
+      const { rawCount, total } = append(data, 'favorite', offset, knownTotal)
+      if (rawCount < 50) break
+      if (playlists.size === before) throw Error('QQ 音乐收藏歌单分页重复')
+      if (page === 100) throw Error('QQ 音乐收藏歌单未能完整加载，已达分页上限')
+      knownTotal = total
+      offset += rawCount
+    } catch (err) {
+      failures.push(`收藏歌单第 ${page} 页加载失败，${errorMessage(err)}`)
+      break
+    }
+  }
+  checkAccount?.()
+  const items = [...playlists.values()]
+  if (failures.length) throw new QQPlaylistSyncError(failures.join('；'), items)
+  return items
 }

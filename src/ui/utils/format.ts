@@ -1,4 +1,5 @@
 import { PLATFORMS, type PlatformId, type SourceScript } from '../../core';
+import { QQPlaylistSyncError } from '../../core/accountPlaylists';
 
 export interface PlatformMeta {
   id: PlatformId;
@@ -166,6 +167,8 @@ export function formatGreeting(now: Date = new Date()): { title: string; subtitl
 
 export function toChineseError(err: unknown, fallback = '操作失败，请稍后重试'): string {
   if (!err) return fallback;
+  // A provider message such as "session timeout" can accompany a precise code and stage.
+  if (err instanceof QQPlaylistSyncError) return err.message;
   const raw = typeof err === 'string' ? err : err instanceof Error ? err.message : String(err);
   const msg = raw.trim();
   if (!msg) return fallback;

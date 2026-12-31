@@ -3,7 +3,7 @@
  * 我的音乐视图（同步移动端 + 参考图二结构）：
  * - 顶部资料卡：真实头像 + 刷新资料 + 扫码登录（已去除播放统计按钮）
  * - 四卡：我喜欢 / 听歌统计 / 最近播放 / 音源
- * - 分类排（本地 / 收藏 / 下载 / 各已登录平台）+ 搜索 + 歌单/专辑切换 + 列表（封面/名/歌曲数，支持打开播放与固定到侧栏）
+ * - 分类排（本地 / 收藏 / 下载 / 各平台）+ 搜索 + 歌单/专辑切换 + 列表（封面/名/歌曲数，支持打开播放与固定到侧栏）
  * - 保留所有既有功能：网易云云盘/关注歌手、B站稍后再看、喜马拉雅订阅/喜欢/关注/续播、下载取消/本地播放/打开目录、最近播放
  */
 import { computed, onMounted, reactive, ref, watch } from 'vue';
@@ -131,16 +131,19 @@ const xmFollowingState = reactive({
   error: '',
 });
 
-const loggedInPlatforms = computed<PlatformId[]>(() =>
-  getQrLoginPlatforms()
-    .map((p) => p.id)
-    .filter((id) => Boolean(appStore.accounts[id]?.cookie)),
+const playlistPlatforms = getQrLoginPlatforms().map((p) => p.id);
+const loggedInPlatforms = computed(() =>
+  playlistPlatforms.filter((id) => Boolean(appStore.accounts[id]?.cookie)),
 );
 
 const activePlatformId = computed<PlatformId | null>(() => {
   if (!activeCategory.value.startsWith('platform:')) return null;
   return activeCategory.value.slice('platform:'.length) as PlatformId;
 });
+
+const needsLogin = computed(() =>
+  activePlatformId.value !== null && !loggedInPlatforms.value.includes(activePlatformId.value),
+);
 
 watch(
   () => currentRoute(),
@@ -151,7 +154,7 @@ watch(
       specialPanel.value = null;
     } else if (r.tab.startsWith('platform:')) {
       const pid = r.tab.slice('platform:'.length) as PlatformId;
-      if (loggedInPlatforms.value.includes(pid)) {
+      if (playlistPlatforms.includes(pid)) {
         activeCategory.value = `platform:${pid}`;
         specialPanel.value = null;
       }
@@ -160,23 +163,12 @@ watch(
       activeCategory.value = first ? `platform:${first}` : 'local';
       specialPanel.value = null;
     } else if (r.tab === 'ximalaya') {
-      if (loggedInPlatforms.value.includes('ximalaya')) {
-        activeCategory.value = 'platform:ximalaya';
-        specialPanel.value = 'xm-resume';
-      } else {
-        activeCategory.value = 'local';
-      }
+      activeCategory.value = 'platform:ximalaya';
+      specialPanel.value = needsLogin.value ? null : 'xm-resume';
     }
   },
   { immediate: true },
 );
-
-watch(loggedInPlatforms, (platforms) => {
-  if (activePlatformId.value && !platforms.includes(activePlatformId.value)) {
-    activeCategory.value = 'local';
-    specialPanel.value = null;
-  }
-});
 
 watch(activeCategory, (cat) => {
   specialPanel.value = null;
@@ -185,15 +177,17 @@ watch(activeCategory, (cat) => {
   if (r.name === 'library' && r.tab !== cat) {
     replaceCurrentRoute({ name: 'library', tab: cat });
   }
-  if (cat.startsWith('platform:')) {
-    const pid = cat.slice('platform:'.length) as PlatformId;
-    const bucket = appStore.syncedPlaylists[pid];
-    if (!bucket || (!bucket.syncedAt && !bucket.loading && !bucket.error)) {
-      void syncPlatformPlaylists(pid, { silent: true });
-    }
-    if (pid === 'ximalaya' && !xmSubsState.loaded && !xmSubsState.loading) {
-      void loadXmSubs(false);
-    }
+});
+
+watch([activePlatformId, needsLogin], ([pid, loggedOut]) => {
+  if (loggedOut) specialPanel.value = null;
+  if (!pid || loggedOut) return;
+  const bucket = appStore.syncedPlaylists[pid];
+  if (!bucket || (!bucket.syncedAt && !bucket.loading && !bucket.error)) {
+    void syncPlatformPlaylists(pid, { silent: true });
+  }
+  if (pid === 'ximalaya' && !xmSubsState.loaded && !xmSubsState.loading) {
+    void loadXmSubs(false);
   }
 });
 
@@ -320,7 +314,7 @@ const currentInRecent = computed(() => {
 });
 
 const showKindSwitch = computed(
-  () => activeCategory.value !== 'downloads' && activeCategory.value !== 'recent' && !specialPanel.value,
+  () => !needsLogin.value && activeCategory.value !== 'downloads' && activeCategory.value !== 'recent' && !specialPanel.value,
 );
 
 function platformTabLabel(pid: PlatformId): string {
@@ -597,7 +591,7 @@ onMounted(() => {
 
     <!-- 红框区域（参考图二：顶部分类排 + 搜索 + 歌单/专辑切换 + 列表） -->
     <section class="library-shelf">
-      <!-- 1. 顶部分类排：本地 / 收藏 / 下载 / 各已登录平台 (+ 最近播放激活时显示) -->
+      <!-- 1. 顶部分类排：本地 / 收藏 / 下载 / 各平台 (+ 最近播放激活时显示) -->
       <div class="cat-strip-wrap">
         <div class="cat-strip" role="tablist" aria-label="资料库分类">
           <button
@@ -637,7 +631,7 @@ onMounted(() => {
           </button>
 
           <button
-            v-for="pid in loggedInPlatforms"
+            v-for="pid in playlistPlatforms"
             :key="`cat_${pid}`"
             type="button"
             role="tab"
@@ -665,7 +659,7 @@ onMounted(() => {
       </div>
 
       <!-- 2. 搜索栏 -->
-      <div class="shelf-search">
+      <div v-if="!needsLogin" class="shelf-search">
         <Icons name="search" :size="16" class="shelf-search-icon" />
         <input
           v-model="filterQuery"
@@ -1069,7 +1063,13 @@ onMounted(() => {
         </div>
       </div>
 
-      <!-- ==================== E. 已登录第三方平台（参考图二） ==================== -->
+      <!-- ==================== E. 平台歌单 ==================== -->
+      <div v-else-if="activePlatformId && needsLogin" class="empty-box platform-login">
+        <p>登录{{ getPlatformLabel(activePlatformId) }}后即可同步{{ isXimalayaPlatform(activePlatformId) ? '专辑' : '歌单' }}</p>
+        <button type="button" class="btn btn-primary btn-sm" @click="openAccountQrModal(activePlatformId)">
+          扫码登录
+        </button>
+      </div>
       <div v-else-if="activePlatformId" class="shelf-body">
         <!-- 平台专属子面板返回条 -->
         <div v-if="specialPanel" class="special-back-bar">
@@ -1398,7 +1398,7 @@ onMounted(() => {
             class="sync-err-banner"
             role="alert"
           >
-            <span>{{ getPlatformLabel(activePlatformId) }}同步失败：{{ activePlatformBucket.error }}</span>
+            <span>{{ getPlatformLabel(activePlatformId) }} · {{ activePlatformBucket.error }}</span>
             <button
               type="button"
               class="btn btn-outline btn-sm"
@@ -1943,6 +1943,14 @@ onMounted(() => {
   font-size: 12.5px;
 }
 
+.sync-err-banner > span {
+  overflow-wrap: anywhere;
+}
+
+.sync-err-banner > button {
+  flex-shrink: 0;
+}
+
 .sync-loading {
   display: flex;
   align-items: center;
@@ -2034,6 +2042,13 @@ onMounted(() => {
   text-align: center;
   color: var(--text-muted);
   font-size: 13.5px;
+}
+
+.platform-login {
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+  color: var(--text-secondary);
 }
 
 .empty-box p {

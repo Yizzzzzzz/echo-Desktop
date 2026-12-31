@@ -844,17 +844,23 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 12px;
   padding: 0 18px 0 20px;
-  background: linear-gradient(
-    to bottom,
-    var(--chrome-topbar-bg) 0%,
-    var(--chrome-topbar-bg) 78%,
-    var(--chrome-topbar-edge) 100%
-  );
-  backdrop-filter: blur(22px) saturate(165%);
-  -webkit-backdrop-filter: blur(22px) saturate(165%);
   z-index: 40;
   flex-shrink: 0;
   -webkit-app-region: drag;
+}
+
+/* Only soften the edge of the blur layer. Keep controls and the dropdown sharp. */
+.topbar::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 -15px;
+  pointer-events: none;
+  z-index: -1;
+  background-color: color-mix(in srgb, var(--color-bg) 56%, transparent);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+  -webkit-mask-image: linear-gradient(black calc(100% - 27px), transparent);
+  mask-image: linear-gradient(black calc(100% - 27px), transparent);
 }
 
 .topbar-left,
@@ -894,26 +900,22 @@ onBeforeUnmount(() => {
   height: 36px;
   padding: 0 14px;
   border-radius: var(--radius-pill);
-  background: var(--chrome-search-bg);
-  border: 1px solid var(--border);
-  transition:
-    border-color var(--dur-fast) var(--ease-standard),
-    background-color var(--dur-fast) var(--ease-standard),
-    box-shadow var(--dur-fast) var(--ease-standard);
+  background-color: var(--surface-subtle);
+  transition: background-color var(--dur-fast) var(--ease-standard);
 }
 
-.search-pill:hover {
-  border-color: var(--border-strong);
-}
-
+.search-pill:hover,
 .search-pill.open,
 .search-pill:focus-within {
-  background: var(--chrome-search-focus-bg);
-  border-color: var(--border-strong);
+  background-color: var(--surface-hover);
+}
+
+.search-pill:focus-within .search-leading {
+  color: var(--accent);
 }
 
 .search-leading {
-  color: var(--color-fg-subtle);
+  color: var(--color-fg-muted);
   flex-shrink: 0;
 }
 
@@ -928,7 +930,7 @@ onBeforeUnmount(() => {
 }
 
 .search-input::placeholder {
-  color: var(--color-fg-subtle);
+  color: var(--color-fg-muted);
 }
 
 .search-clear {

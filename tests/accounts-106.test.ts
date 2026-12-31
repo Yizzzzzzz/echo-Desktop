@@ -40,7 +40,7 @@ function native(...replies: Row[]) {
 test('QQ accepts cookie-only exchange credentials, normalizes padded UIN, verifies and persists once', async () => {
   const calls = native(
     { body: 'AA==', cookies: ['qrsig=sig==; Path=/'] },
-    { body: "ptuiCB('0','0','https://graph.qq.com/sig','0','','昵称')", cookies: ['p_uin=O00042'] },
+    { body: "ptuiCB('0','0','https://graph.qq.com/sig','0','','昵称')", cookies: ['p_uin=O00042', 'skey=backup'] },
     { status: 302, body: '', cookies: ['p_skey=s==; Path=/'] },
     { status: 302, body: '', headers: { location: 'https://y.qq.com/?code=c%2B1' } },
     { body: qq({ musicid: '0' }), cookies: ['qm_keyst=a==; Expires=Fri, 01 Jan 2099 00:00:00 GMT, skey=key'] },
@@ -58,16 +58,60 @@ test('QQ accepts cookie-only exchange credentials, normalizes padded UIN, verifi
   expect(getAccounts().qq).toMatchObject({ nickname: '甲', avatar: 'https://cdn/a' })
   expect(calls[1].headers.Cookie).toBe('qrsig=sig==')
   expect(calls[3].headers.Cookie).toContain('p_skey=s==')
+  expect(new URLSearchParams(calls[3].body).get('g_tk')).toBe('193504306')
   expect(JSON.parse(calls[4].body).req.param.code).toBe('c+1')
   await syncAccountPlaylists('qq')
   expect(calls).toHaveLength(9)
   for (const r of calls.slice(5)) {
-    expect(JSON.parse(r.body).comm).toMatchObject({ uin: '42', authst: 'a==', tmeLoginType: '1' })
+    expect(r).toMatchObject({ url: 'https://u.y.qq.com/cgi-bin/musicu.fcg', method: 'POST', headers: {
+      Origin: 'https://y.qq.com', Referer: 'https://y.qq.com/', 'Content-Type': 'application/json; charset=utf-8',
+      'User-Agent': expect.stringContaining('Windows NT 10.0')
+    } })
+    expect(JSON.parse(r.body).comm).toEqual({
+      uin: '42', authst: 'a==', tmeLoginType: '1', platform: 'yqq', ct: 24, cv: 4747474, g_tk: 5381
+    })
     expect(r.headers.Cookie).toBe(getAccounts().qq.cookie)
-    expect(r.headers.Cookie).toContain('uin=o42')
-    expect(r.headers.Cookie).toContain('tmeLoginType=1')
+    expect(r.headers.Cookie.split('; ')).toEqual(expect.arrayContaining([
+      'uin=o42', 'qqmusic_uin=42', 'qqmusic_key=a==', 'qm_keyst=a==', 'tmeLoginType=1',
+      'p_uin=O00042', 'p_skey=s==', 'skey=key'
+    ]))
     expect(r.redirect).toBe(false)
   }
+  expect(calls.slice(-2).map(r => JSON.parse(r.body).req)).toEqual([
+    { module: 'music.musicasset.PlaylistBaseRead', method: 'GetPlaylistByUin', param: { uin: '42' } },
+    { module: 'music.musicasset.PlaylistFavRead', method: 'GetPlaylistFavInfo', param: { uin: '42', offset: 0, size: 50 } }
+  ])
+})
+
+test('QQ falls back to skey for OAuth and prefers mobile exchange fields over stale cookie and nonstandard keys', async () => {
+  const calls = native(
+    { body: 'AA==', cookies: ['qrsig=sig'] },
+    { body: "ptuiCB('0','0','https://graph.qq.com/sig','0','','')", cookies: ['uin=o52'] },
+    { status: 302, body: '', cookies: ['skey=backup'] },
+    { status: 302, body: '', headers: { location: 'https://y.qq.com/?code=c' } },
+    { body: qq({ musicid: 42, key: ' fresh== ', str_musickey: 'stale' }), cookies: ['qqmusic_key=old'] },
+    { body: qq({}) }, { body: qq({ list: [] }) }, { body: qq({ total: 0 }) })
+  const qr = await startQrLogin('qq', { persist: true })
+  expect((await qr.poll()).status).toBe('success')
+  expect(new URLSearchParams(calls[3].body).get('g_tk')).toBe('1938553723')
+  await syncAccountPlaylists('qq')
+  for (const call of calls.slice(-2)) {
+    expect(JSON.parse(call.body).comm).toMatchObject({ uin: '42', authst: 'fresh==' })
+    expect(call.headers.Cookie).toContain('qm_keyst=fresh==')
+    expect(call.headers.Cookie).toContain('skey=backup')
+  }
+})
+
+test.each([
+  [{ code: 10006, msg: '授权过期' }, 'code=10006'],
+  [qq({ code: 1001, musicid: 42, musickey: 'fake' }), 'req.data.code=1001']
+])('QQ exchange reports the failing level and does not save rejected credentials (%#)', async (body, code) => {
+  const calls = native({ body: '<img src="/connect/qrcode/uuid1">' },
+    { body: 'window.wx_errcode=405;window.wx_code="wx-1";' }, { body })
+  const qr = await startQrLogin('qq', { qqChannel: 'wechat', persist: true })
+  expect(await qr.poll()).toMatchObject({ status: 'error', message: expect.stringContaining(code) })
+  expect(getAccounts().qq).toBeUndefined()
+  expect(calls).toHaveLength(3)
 })
 test('QQ rejects unexpected callback and never forwards cookies to non-QQ hosts', async () => {
   const calls = native({ body: 'AA==', cookies: ['qrsig=s'] }, { body: 'unknown' },
@@ -218,16 +262,22 @@ test('QQ Music WeChat QR uses last=404, Login mode 2 and verifies its own sessio
   const calls = native({ body: '<img src="/connect/qrcode/uuid1">' },
     { body: 'window.wx_errcode=408;' }, { body: 'window.wx_errcode=404;' },
     { body: 'window.wx_errcode=405;window.wx_code="wx-1";' },
-    { body: qq({ musicid: 12, musickey: 'key' }) },
-    { body: qq({ info: { nickname: '用户', avatar: '//cdn/a' } }) })
-  const qr = await startQrLogin('qq', { qqChannel: 'wechat' })
+    { body: qq({ musicid: 12, musickey: 'key' }), cookies: ['wxuin=24'] },
+    { body: qq({ info: { nickname: '用户', avatar: '//cdn/a' } }) },
+    { body: qq({ list: [] }) }, { body: qq({ total: 0 }) })
+  const qr = await startQrLogin('qq', { qqChannel: 'wechat', persist: true })
   expect((await qr.poll()).status).toBe('waiting')
   expect((await qr.poll()).status).toBe('scanned')
   expect((await qr.poll()).account?.cookie).toContain('tmeLoginType=2')
   expect(calls[3].url).toContain('last=404')
   expect(JSON.parse(calls[4].body)).toMatchObject({ comm: { tmeAppID: 'qqmusic' },
     req: { method: 'Login', param: { code: 'wx-1', loginMode: 2 } } })
-  expect(JSON.parse(calls[5].body).comm.tmeLoginType).toBe('2')
+  await syncAccountPlaylists('qq')
+  for (const r of calls.slice(5)) {
+    expect(JSON.parse(r.body).comm).toMatchObject({ tmeLoginType: '2', uin: '12', authst: 'key' })
+    expect(r.headers.Cookie).toBe(getAccounts().qq.cookie)
+    expect(r.headers.Cookie).toContain('wxuin=24')
+  }
 })
 test('QQ double quoted callbacks and Netease anonymous profile are not mistaken for confirmation', async () => {
   native({ body: 'AA==', cookies: ['qrsig=s'] }, { body: 'ptuiCB("67","0","","0","","")' },

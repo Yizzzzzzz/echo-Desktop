@@ -39,6 +39,7 @@ import {
   type SourceScript,
   type Track,
 } from '../../core';
+import { QQPlaylistSyncError } from '../../core/accountPlaylists';
 import { clearLegacyResumes, clearRecent, trackIdentity } from '../../core/store';
 import { onSourcesChanged } from '../../core/sources';
 import { resumable } from '../../core/player';
@@ -596,6 +597,9 @@ export function openAccountQrModal(
 export function savePlatformAccount(account: AccountState): void {
   try {
     saveAccount(account);
+    if (appStore.accounts[account.platform]?.cookie !== account.cookie) {
+      delete appStore.syncedPlaylists[account.platform];
+    }
     delete appStore.accountProfileErrors[account.platform];
     refreshAccounts();
     void syncPlatformPlaylists(account.platform, { silent: true });
@@ -747,7 +751,11 @@ export async function syncPlatformPlaylists(
     if (playlistSyncTokens[platform] !== token || !appStore.accounts[platform]?.cookie) {
       return [];
     }
-    // 契约：不覆盖上一次有效列表，如实保留错误
+    // QQ 两路独立，保留本次已成功的歌单。全部失败时沿用当前账号上次的列表。
+    if (err instanceof QQPlaylistSyncError && err.items.length) {
+      bucket.items = err.items;
+      bucket.syncedAt = Date.now();
+    }
     const msg = toChineseError(err, '同步平台歌单失败');
     bucket.error = msg;
     if (!opts?.silent) {
@@ -777,7 +785,7 @@ export async function syncAllLoggedInPlaylists(opts?: { silent?: boolean }): Pro
       .map((p) => (appStore.syncedPlaylists[p]?.error ? getPlatformLabel(p) : ''))
       .filter(Boolean);
     if (errors.length) {
-      showToast(`部分平台歌单同步失败（${errors.join('、')}），详情见侧栏`, 'error', 4600);
+      showToast(`部分平台歌单同步失败（${errors.join('、')}），详情见「我的」`, 'error', 4600);
     } else {
       showToast(`已完成 ${loggedPlatforms.length} 个平台的歌单同步`, 'success');
     }

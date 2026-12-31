@@ -1,5 +1,5 @@
 import { cookieHeader, qqCredentials, wyAgent } from './credentials'
-import { qqAccount } from './accountPlaylists'
+import { qqAccount, qqMusicuData, qqMusicuEndpoint } from './accountPlaylists'
 import { invoke } from '@tauri-apps/api/core'
 import { saveAccount } from './store'
 import QRCode from 'qrcode'
@@ -276,22 +276,16 @@ function extractOAuthCode(location?: string, body?: string): string | undefined 
   return undefined
 }
 async function qqExchange(s: Session, token: string, wx: boolean, fallback?: string): Promise<() => Promise<PollResult>> {
-  const channelLabel = wx ? '微信' : 'QQ'
-  const exchange = await s.send('https://u.y.qq.com/cgi-bin/musicu.fcg', {
+  const scene = wx ? 'QQ 音乐微信换票' : 'QQ 音乐 QQ 换票'
+  const exchange = await s.send(qqMusicuEndpoint, {
     method: 'POST', preserveCookies: true, headers: {
       'User-Agent': windows, Referer: 'https://y.qq.com/', Origin: 'https://y.qq.com', 'Content-Type': 'application/json; charset=utf-8'
     },
     body: JSON.stringify({ comm: { g_tk: 5381, platform: 'yqq', ct: 24, cv: 0, ...(wx ? { tmeAppID: 'qqmusic' } : {}) },
       req: wx ? { module: 'music.login.LoginServer', method: 'Login', param: { strAppid: wxAppId, code: token, loginMode: 2 } }
         : { module: 'QQConnectLogin.LoginServer', method: 'QQLogin', param: { code: token } } })
-  })
-  const root = parse(exchange.body, 'https://u.y.qq.com/'), d = root.req?.data || {}
-  const rootCode = Number(root.code ?? 0)
-  const reqCode = root.req?.code == null ? -1 : Number(root.req.code)
-  if (rootCode !== 0 || reqCode !== 0) {
-    const detail = profileText(root.req?.msg, root.req?.message, d.errMsg, d.errtip, d.errTip2, root.message, root.msg)
-    throw Error(`QQ 音乐${channelLabel}换票失败 (code=${reqCode !== 0 ? reqCode : rootCode})${detail ? '：' + detail : ''}`)
-  }
+  }).catch(err => { throw Error(scene + '请求失败，' + (err instanceof Error ? err.message : String(err))) })
+  const d = qqMusicuData(exchange, scene, true)
   const extraCookies: Fields = { ...s.values, tmeLoginType: wx ? '2' : '1' }
   if (wx) {
     const wxOpenId = profileText(d.openid)
