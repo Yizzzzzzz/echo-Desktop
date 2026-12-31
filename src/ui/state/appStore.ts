@@ -224,6 +224,7 @@ const KEYS = {
   localPlaylists: 'echo.pc.localPlaylists.v1',
   likedTracks: 'echo.pc.likedTracks.v1',
   favoritePlaylists: 'echo.pc.favoritePlaylists.v1',
+  pinnedPlaylists: 'echo.pc.pinnedPlaylists.v1',
   searchHistory: 'echo.pc.searchHistory.v1',
   downloads: 'echo.pc.downloads.v1',
   ximalayaResumes: 'echo.pc.ximalayaResumes.v1',
@@ -334,6 +335,7 @@ export const appStore = reactive({
   localPlaylists: loadJSON<Playlist[]>(KEYS.localPlaylists, []),
   likedTracks: loadJSON<Track[]>(KEYS.likedTracks, []),
   favoritePlaylists: loadJSON<RemotePlaylistRef[]>(KEYS.favoritePlaylists, []),
+  pinnedPlaylists: loadJSON<RemotePlaylistRef[]>(KEYS.pinnedPlaylists, []),
   searchHistory: loadJSON<string[]>(KEYS.searchHistory, []),
   downloads: loadJSON<DownloadRecord[]>(KEYS.downloads, []),
   ximalayaResumes: loadJSON<Record<string, XimalayaResumeEntry>>(KEYS.ximalayaResumes, {}),
@@ -942,7 +944,7 @@ export function handleToggleSource(id: string, enabled: boolean): void {
 
 /* ==================== 歌单与收藏 ==================== */
 
-function saveLibrary<K extends 'localPlaylists' | 'likedTracks' | 'favoritePlaylists' | 'downloads' | 'searchHistory' | 'playEvents'>(key: K, next: typeof appStore[K]) {
+function saveLibrary<K extends 'localPlaylists' | 'likedTracks' | 'favoritePlaylists' | 'pinnedPlaylists' | 'downloads' | 'searchHistory' | 'playEvents'>(key: K, next: typeof appStore[K]) {
   if (!persistLocal(() => saveJSON(KEYS[key], next))) return false;
   appStore[key] = next;
   return true;
@@ -965,7 +967,7 @@ export function toggleLikeTrack(track: Track): void {
   if (idx >= 0) next.splice(idx, 1);
   else next.unshift({ ...track });
   if (!saveLibrary('likedTracks', next)) return;
-  if (idx >= 0) showToast(`已从「我喜欢的音乐」移除「${track.title}」`, 'info');
+  if (idx >= 0) showToast(`已从「我喜欢」移除「${track.title}」`, 'info');
   else showToast(`已收藏「${track.title}」到我喜欢`, 'success');
 }
 
@@ -1065,6 +1067,33 @@ export function toggleFavoritePlaylist(refItem: RemotePlaylistRef): void {
   if (!saveLibrary('favoritePlaylists', next)) return;
   if (idx >= 0) showToast(`已取消收藏「${refItem.title}」`, 'info');
   else showToast(`已收藏歌单「${refItem.title}」`, 'success');
+}
+
+export function isPlaylistPinned(platform: PlatformId, id: string): boolean {
+  return appStore.pinnedPlaylists.some((p) => p.platform === platform && p.id === id);
+}
+
+export function togglePinPlaylist(refItem: RemotePlaylistRef): void {
+  const idx = appStore.pinnedPlaylists.findIndex(
+    (p) => p.platform === refItem.platform && p.id === refItem.id,
+  );
+  const next = appStore.pinnedPlaylists.slice();
+  if (idx >= 0) {
+    next.splice(idx, 1);
+  } else {
+    next.push({ ...refItem });
+  }
+  if (!saveLibrary('pinnedPlaylists', next)) return;
+  if (idx >= 0) showToast(`已从侧栏取消固定「${refItem.title}」`, 'info');
+  else showToast(`已固定「${refItem.title}」到侧栏`, 'success');
+}
+
+export function unpinPlaylist(platform: PlatformId, id: string): void {
+  const target = appStore.pinnedPlaylists.find((p) => p.platform === platform && p.id === id);
+  if (!target) return;
+  const next = appStore.pinnedPlaylists.filter((p) => !(p.platform === platform && p.id === id));
+  if (!saveLibrary('pinnedPlaylists', next)) return;
+  showToast(`已从侧栏取消固定「${target.title}」`, 'info');
 }
 
 /* ==================== 搜索历史 ==================== */

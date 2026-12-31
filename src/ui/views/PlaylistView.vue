@@ -23,6 +23,7 @@ import {
   getXimalayaResumeForTrack,
   isFavoritePlaylist,
   isNeteaseRemoteLiked,
+  isPlaylistPinned,
   isTrackLiked,
   navigate,
   playTrackList,
@@ -33,6 +34,7 @@ import {
   toggleFavoritePlaylist,
   toggleLikeTrack,
   toggleNeteaseRemoteLike,
+  togglePinPlaylist,
   trackKey,
 } from '../state/appStore';
 import {
@@ -133,7 +135,7 @@ const displayedTracks = computed<Track[]>(() => {
 });
 
 const headerTitle = computed(() => {
-  if (mode.value === 'liked') return '我喜欢的音乐';
+  if (mode.value === 'liked') return '我喜欢';
   if (mode.value === 'local') return localPlaylist.value?.name ?? '本地歌单';
   return xmAlbumMeta.value?.title || remoteRef.value?.title || '在线歌单';
 });
@@ -370,7 +372,7 @@ function openXmAnchor(): void {
           <span class="badge badge-accent">
             {{
               mode === 'liked'
-                ? '我喜欢的音乐'
+                ? '我喜欢'
                 : mode === 'local'
                   ? '本地歌单'
                   : isXimalayaAlbum
@@ -456,6 +458,24 @@ function openXmAnchor(): void {
               :size="16"
             />
             {{ isFavoritePlaylist(remoteRef.platform, remoteRef.id) ? '已本地收藏' : '本地收藏' }}
+          </button>
+
+          <button
+            v-if="mode === 'remote' && remoteRef"
+            type="button"
+            class="btn btn-outline"
+            :title="
+              isPlaylistPinned(remoteRef.platform, remoteRef.id)
+                ? '从左侧栏取消固定'
+                : '固定到左侧栏（与我喜欢同一分类）'
+            "
+            @click="togglePinPlaylist(remoteRef)"
+          >
+            <Icons
+              :name="isPlaylistPinned(remoteRef.platform, remoteRef.id) ? 'pin-filled' : 'pin'"
+              :size="15"
+            />
+            {{ isPlaylistPinned(remoteRef.platform, remoteRef.id) ? '已固定侧栏' : '固定到侧栏' }}
           </button>
 
           <button

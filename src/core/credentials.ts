@@ -20,8 +20,8 @@ export const cookieHeader = (fields: Fields) => Object.entries(fields).map(([k, 
 
 export function qqCredentials(c: Fields, d: Fields = {}) {
   const uin = [d.musicid, d.uin, d.qqmusic_uin, d.str_musicid, d.wxuin, c.qqmusic_uin, c.musicid, c.wxuin, c.uin, c.p_uin]
-    .map(id => String(id ?? '').trim().replace(/^o?0*/i, '')).find(id => /^[1-9]\d*$/.test(id))
-  const authst = [d.musickey, d.key, d.qqmusic_key, d.qm_keyst, c.qqmusic_key, c.qm_keyst, c.musickey]
+    .map(id => String(id ?? '').trim().replace(/^[o0]+/i, '')).find(id => /^[1-9]\d*$/.test(id))
+  const authst = [d.musickey, d.str_musickey, d.key, d.qqmusic_key, d.qm_keyst, c.qqmusic_key, c.qm_keyst, c.musickey]
     .find(key => typeof key === 'string' && /^[^\s;]+$/.test(key) && key !== 'null')
   if (!uin || !authst) throw Error('请先登录 QQ 音乐，缺少有效 musicid 或 musickey')
   const tmeLoginType = c.tmeLoginType || (c.wxuin ? '2' : '1')

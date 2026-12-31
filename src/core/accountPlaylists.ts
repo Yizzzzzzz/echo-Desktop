@@ -12,6 +12,7 @@ export async function biliFolders(headers: Fields, checkAccount?: () => void, co
   async function folders(favorite: boolean) {
     const out = new Map<string, AccountPlaylist>()
     let total = 0
+    let rawSeen = 0
     for (let pn = favorite ? 1 : 0; pn <= 500; pn++) {
       checkAccount?.()
       const path = favorite ? 'collected/list' : pn ? 'created/list' : 'created/list-all'
@@ -19,23 +20,50 @@ export async function biliFolders(headers: Fields, checkAccount?: () => void, co
       const r = await json(root + 'v3/fav/folder/' + path + '?' + query(params), { headers, redirect: false })
       checkAccount?.()
       if (+r.code !== 0) throw Error(r.message || 'B 站收藏夹读取失败 ' + r.code)
-      const list = r.data?.list ?? (+r.data?.count === 0 ? [] : undefined)
+      // Bilibili returns `data: null` or `data: { count: 0, list: null }` when empty.
+      if (r.data == null) {
+        if (pn <= 1) return [...out.values()]
+        throw Error('B 站收藏夹分页不完整')
+      }
+      const rawList = r.data.list
+      const list = Array.isArray(rawList) ? rawList : (rawList == null && Number(r.data.count || 0) === 0 ? [] : undefined)
       if (!Array.isArray(list)) throw Error('B 站未返回收藏夹列表')
       total = Math.max(total, Number(r.data.count) || 0)
       const before = out.size
+      let validInPage = 0
       for (const item of list) {
+        if (!item || typeof item !== 'object') continue
         const title = clean(item.title || item.name)
-        const mid = item.mid || item.upper?.mid, season = item.season_id || item.series_id
-        const collection = +item.type === 21 || (!item.type && season)
-        const id = collection ? 'season:' + mid + ':' + (season || item.id) : String(item.id)
-        if (!title || !(collection ? mid > 0 && (season || item.id) > 0 : item.id > 0)) throw Error('B 站收藏夹字段异常')
+        const mid = Number(item.mid || item.upper?.mid || 0)
+        const season = Number(item.season_id || item.series_id || 0)
+        const itemId = Number(item.id || season || 0)
+        const collection = +item.type === 21 || (!item.type && season > 0)
+        const valid = Boolean(title) && (collection ? mid > 0 && (season > 0 || itemId > 0) : itemId > 0)
+        if (!valid) continue
+        validInPage++
+        const id = collection ? 'season:' + mid + ':' + (season || itemId) : String(itemId)
         const count = item.media_count ?? item.total
         out.set(id, { platform: 'bilibili', id, title, kind: favorite ? 'favorite' : 'created',
-          cover: cover(item.cover), trackCount: count >= 0 ? +count : undefined })
+          cover: cover(item.cover), trackCount: count != null && +count >= 0 ? +count : undefined })
       }
-      if (out.size >= total && !r.data.has_more) return [...out.values()]
+      if (list.length > 0 && validInPage === 0) {
+        // Only treat as protocol error when no deleted/invalid marker is present and every item is malformed.
+        const looksDeleted = list.every(item =>
+          !item || Number(item.state) === 1 || Number(item.id || 0) === 0 || !clean(item.title || item.name) ||
+          (+item.type === 21 && !(Number(item.mid || item.upper?.mid || 0) > 0))
+        )
+        if (!looksDeleted) throw Error('B 站收藏夹字段异常')
+      }
+      if (pn > 0) rawSeen += list.length
+      else rawSeen = list.length
+      const hasMore = Boolean(r.data.has_more)
+      if (!hasMore && (rawSeen >= total || out.size >= total || (pn > 0 && list.length < 20))) return [...out.values()]
+      if (pn === 0 && list.length >= total) return [...out.values()]
       // list-all may be truncated. Page 1 can overlap it entirely.
-      if (pn && (!list.length || before === out.size && (favorite || pn > 1))) throw Error('B 站收藏夹分页不完整')
+      if (pn && (!list.length || (before === out.size && validInPage > 0 && (favorite || pn > 1)))) {
+        if (!hasMore && list.length === 0) return [...out.values()]
+        throw Error('B 站收藏夹分页不完整')
+      }
     }
     throw Error('B 站收藏夹分页超限')
   }
@@ -53,8 +81,11 @@ export function qqAccount(headers: Fields) {
       headers: { ...headers, 'Content-Type': 'application/json; charset=utf-8' }
     })
     const detailCode = method === 'GetLoginUserInfo' ? Number(root.req?.data?.code ?? 0) : 0
-    if (Number(root.code ?? 0) !== 0 || root.req?.code == null || +root.req.code !== 0 || !root.req.data || detailCode !== 0)
-      throw Error('QQ 音乐 ' + method + ' 失败 ' + (detailCode || root.req?.code || root.code) + ' ' + (root.req?.msg || root.message || '请检查登录状态'))
+    if (Number(root.code ?? 0) !== 0 || root.req?.code == null || +root.req.code !== 0 || !root.req.data || detailCode !== 0) {
+      const code = detailCode || root.req?.code || root.code
+      const msg = root.req?.msg || root.req?.data?.errMsg || root.req?.data?.errtip || root.req?.data?.msg || root.message || '请检查登录状态'
+      throw Error('QQ 音乐 ' + method + ' 失败 ' + code + ' ' + msg)
+    }
     return root.req.data
   }
   return { request, uin }

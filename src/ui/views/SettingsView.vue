@@ -1,13 +1,9 @@
 <script setup lang="ts">
 /**
- * 设置页（严格按 BRIEF 定稿：自定义音源在设置页分区）
- * 对照 Android SettingsScreen / SettingsCustomSourcesSection.kt 与 iOS SettingsView / AudioSourcesView / PlatformAccountsView：
- * 1. 顶部设置搜索过滤
- * 2. 第三方平台账号（五平台扫码登录 + Cookie 导入兜底 + 退出清理）
- * 3. 自定义音源分区（粘贴脚本 / 链接导入 / 批量导入 / 一键探活 / 恢复默认音源 / 多选删除 / 开关 / GD兜底说明 / 查看脚本）
- * 4. 外观与主题（浅色/深色/跟随系统、6 套平台预设主题、封面取色只作强调色、情绪进度条与高潮标记占位）
- * 5. 播放与歌词（默认音质、逐字歌词优先、喜马拉雅断点续播）
- * 6. 数据与运行环境（Tauri / 网页预览提示、导出本地歌单 JSON、清理搜索历史）
+ * 设置页（参考 NeriPlayer 分组卡片与平滑过渡动画，保持纯色背景与平按钮无玻璃）：
+ * - 顶部快速分组导航胶囊 + 设置搜索过滤
+ * - 可平滑折叠/展开的分组卡片（第三方平台账号、自定义音源、外观与主题、播放与歌词、首页栏目排序、数据与运行环境）
+ * - 保留所有既有功能，尊重 reduced-motion
  */
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue';
 import type { HomeGroup, PlatformId, SourceScript } from '../../core';
@@ -48,7 +44,28 @@ import {
 } from '../utils/format';
 import Icons from '../components/Icons.vue';
 
+type SettingGroupId = 'accounts' | 'sources' | 'appearance' | 'playback' | 'home-order' | 'system';
+
 const searchQuery = ref('');
+
+// 分组折叠状态（默认全部展开，搜索时自动展开命中组，点击卡片头部可平滑收起/展开）
+const expandedGroups = reactive<Record<SettingGroupId, boolean>>({
+  accounts: true,
+  sources: true,
+  appearance: true,
+  playback: true,
+  'home-order': false,
+  system: true,
+});
+
+const SETTING_GROUPS: { id: SettingGroupId; label: string; icon: string }[] = [
+  { id: 'accounts', label: '平台账号', icon: 'user' },
+  { id: 'sources', label: '自定义音源', icon: 'sliders' },
+  { id: 'appearance', label: '外观主题', icon: 'palette' },
+  { id: 'playback', label: '播放与歌词', icon: 'waveform' },
+  { id: 'home-order', label: '首页排序', icon: 'sort' },
+  { id: 'system', label: '数据与环境', icon: 'settings' },
+];
 
 // 账号 Cookie 粘贴弹窗
 const cookieModalPlatform = ref<PlatformId | null>(null);
@@ -108,6 +125,24 @@ const currentOrderGroupMeta = computed(
   () => HOME_ORDER_GROUPS.find((g) => g.id === activeOrderGroup.value) ?? HOME_ORDER_GROUPS[0],
 );
 
+function toggleGroup(id: SettingGroupId): void {
+  expandedGroups[id] = !expandedGroups[id];
+}
+
+function isGroupExpanded(id: SettingGroupId): boolean {
+  if (searchQuery.value.trim()) return true;
+  return expandedGroups[id];
+}
+
+async function jumpToGroup(id: SettingGroupId): Promise<void> {
+  expandedGroups[id] = true;
+  await nextTick();
+  document.getElementById(`settings-${id}`)?.scrollIntoView({
+    behavior: 'smooth',
+    block: 'start',
+  });
+}
+
 function moveHomeSection(index: number, delta: -1 | 1): void {
   const list = [...currentOrderItems.value];
   const nextIndex = index + delta;
@@ -129,8 +164,10 @@ watch(
 
 const qrPlatforms = computed(() => getQrLoginPlatforms());
 const tauriEnv = computed(() => isTauriRuntime());
-
 const enabledSourcesCount = computed(() => appStore.sources.filter((s) => s.enabled).length);
+const loggedInCount = computed(
+  () => qrPlatforms.value.filter((p) => Boolean(appStore.accounts[p.id]?.cookie)).length,
+);
 
 const colorModes: { id: ColorModePref; label: string }[] = [
   { id: 'system', label: '跟随系统' },
@@ -303,6 +340,7 @@ function exportLocalPlaylistsBackup(): void {
       likedTracks: appStore.likedTracks,
       localPlaylists: appStore.localPlaylists,
       favoritePlaylists: appStore.favoritePlaylists,
+      pinnedPlaylists: appStore.pinnedPlaylists,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -320,6 +358,10 @@ function exportLocalPlaylistsBackup(): void {
 async function scrollToRequestedSection(): Promise<void> {
   const r = currentRoute();
   if (r.name === 'settings' && r.section) {
+    const sec = r.section as SettingGroupId;
+    if (sec in expandedGroups) {
+      expandedGroups[sec] = true;
+    }
     await nextTick();
     document.getElementById(`settings-${r.section}`)?.scrollIntoView({
       behavior: 'smooth',
@@ -342,7 +384,7 @@ onMounted(() => {
     <header class="settings-head">
       <div>
         <h1>设置</h1>
-        <p class="page-sub">管理第三方平台扫码登录、自定义音源、外观主题与播放偏好</p>
+        <p class="page-sub">管理平台账号、自定义音源、外观主题与播放体验</p>
       </div>
       <div class="settings-search">
         <Icons name="search" :size="15" />
@@ -350,7 +392,7 @@ onMounted(() => {
           v-model="searchQuery"
           type="text"
           class="settings-search-input"
-          placeholder="搜索设置项或关键词（如 音源、扫码、封面取色）…"
+          placeholder="搜索设置项（如 音源、扫码、主题）…"
         />
         <button v-if="searchQuery" type="button" class="btn-icon" @click="searchQuery = ''">
           <Icons name="x" :size="13" />
@@ -358,359 +400,335 @@ onMounted(() => {
       </div>
     </header>
 
-    <!-- 1. 第三方平台账号（五平台扫码登录） -->
+    <!-- 分组快捷定位条（NeriPlayer 风格胶囊导航） -->
+    <nav class="settings-nav-pills" aria-label="设置分组快捷跳转">
+      <button
+        v-for="g in SETTING_GROUPS"
+        :key="g.id"
+        type="button"
+        class="settings-nav-pill"
+        @click="jumpToGroup(g.id)"
+      >
+        <Icons :name="g.icon" :size="14" />
+        <span>{{ g.label }}</span>
+      </button>
+    </nav>
+
+    <!-- 1. 第三方平台账号 -->
     <section
       v-if="matchesSection(['账号', '登录', '扫码', 'Cookie', 'QQ', '酷狗', '网易云', 'B站', '哔哩哔哩', '喜马拉雅'])"
       id="settings-accounts"
-      class="card section-card"
+      class="card group-card"
+      style="--stagger: 0"
     >
-      <div class="section-title-row">
-        <div>
+      <button
+        type="button"
+        class="group-header"
+        :aria-expanded="isGroupExpanded('accounts')"
+        @click="toggleGroup('accounts')"
+      >
+        <span class="group-icon-badge">
+          <Icons name="user" :size="17" />
+        </span>
+        <div class="group-header-text">
           <h2>第三方平台登录</h2>
           <p class="section-desc">
-            支持 QQ音乐、酷狗、网易云、哔哩哔哩、喜马拉雅五平台扫码登录与 Cookie 手动导入
+            已连接 {{ loggedInCount }} / {{ qrPlatforms.length }} 个平台 · 支持扫码登录与 Cookie 手动导入
           </p>
         </div>
-        <div class="inline-right">
-          <button
-            type="button"
-            class="btn btn-outline btn-sm"
-            :disabled="appStore.refreshingProfiles"
-            @click="refreshAllLoggedInProfiles()"
-          >
-            <Icons name="refresh" :size="14" :class="{ spin: appStore.refreshingProfiles }" />
-            {{ appStore.refreshingProfiles ? '刷新中…' : '刷新全部资料' }}
-          </button>
-          <button type="button" class="btn btn-ghost btn-sm" @click="refreshAccounts">
-            重新读取
-          </button>
-        </div>
-      </div>
+        <span class="group-chevron" :class="{ rotated: !isGroupExpanded('accounts') }">
+          <Icons name="chevron-down" :size="16" />
+        </span>
+      </button>
 
-      <div class="accounts-grid">
-        <div v-for="p in qrPlatforms" :key="p.id" class="account-tile card-subtle">
-          <div class="acc-top">
-            <div class="acc-avatar" :style="{ borderColor: getPlatformColor(p.id) }">
-              <img
-                v-if="appStore.accounts[p.id]?.avatar && !avatarFailedMap[p.id]"
-                :src="appStore.accounts[p.id]?.avatar"
-                :alt="appStore.accounts[p.id]?.nickname || p.label"
-                class="acc-avatar-img"
-                referrerpolicy="no-referrer"
-                @error="avatarFailedMap[p.id] = true"
-              />
-              <span v-else-if="appStore.accounts[p.id]?.cookie">
-                {{ (appStore.accounts[p.id]?.nickname || p.label).slice(0, 1).toUpperCase() }}
-              </span>
-              <span v-else class="acc-dot" :style="{ background: getPlatformColor(p.id) }" />
+      <div class="group-collapse" :data-expanded="isGroupExpanded('accounts')">
+        <div class="group-collapse-inner">
+          <div class="group-body">
+            <div class="group-sub-ops">
+              <button
+                type="button"
+                class="btn btn-outline btn-sm"
+                :disabled="appStore.refreshingProfiles"
+                @click="refreshAllLoggedInProfiles()"
+              >
+                <Icons name="refresh" :size="14" :class="{ spin: appStore.refreshingProfiles }" />
+                {{ appStore.refreshingProfiles ? '刷新中…' : '刷新全部资料' }}
+              </button>
+              <button type="button" class="btn btn-ghost btn-sm" @click="refreshAccounts">
+                重新读取
+              </button>
             </div>
-            <div class="acc-info">
-              <div class="acc-name">{{ p.label }}</div>
-              <div class="acc-status">
-                <template v-if="appStore.accounts[p.id]?.cookie">
-                  <span class="badge badge-success">已登录</span>
-                  <span class="acc-nick ellipsis">
-                    {{ appStore.accounts[p.id]?.nickname || '已保存凭据' }}
-                  </span>
-                </template>
-                <span v-else class="muted">未登录</span>
-              </div>
-              <div v-if="appStore.accountProfileErrors[p.id]" class="acc-profile-err">
-                资料异常：{{ appStore.accountProfileErrors[p.id] }}
-              </div>
-            </div>
-          </div>
 
-          <div class="acc-actions">
-            <button
-              type="button"
-              class="btn btn-primary btn-sm"
-              @click="openAccountQrModal(p.id, { forceRescan: Boolean(appStore.accounts[p.id]?.cookie) })"
-            >
-              <Icons name="qr" :size="14" />
-              {{ appStore.accounts[p.id]?.cookie ? '重新扫码' : '扫码登录' }}
-            </button>
-            <button
-              v-if="appStore.accounts[p.id]?.cookie"
-              type="button"
-              class="btn btn-outline btn-sm"
-              :disabled="Boolean(appStore.refreshingPlatformProfile[p.id])"
-              @click="refreshPlatformAccountProfile(p.id)"
-            >
-              <Icons
-                name="refresh"
-                :size="13"
-                :class="{ spin: Boolean(appStore.refreshingPlatformProfile[p.id]) }"
-              />
-              刷新资料
-            </button>
-            <button
-              type="button"
-              class="btn btn-outline btn-sm"
-              @click="openCookieModal(p.id)"
-            >
-              粘贴 Cookie
-            </button>
-            <button
-              v-if="appStore.accounts[p.id]?.cookie"
-              type="button"
-              class="btn btn-danger btn-sm"
-              @click="confirmLogout(p.id)"
-            >
-              退出
-            </button>
+            <div class="accounts-grid">
+              <div v-for="p in qrPlatforms" :key="p.id" class="account-tile card-subtle">
+                <div class="acc-top">
+                  <div class="acc-avatar" :style="{ borderColor: getPlatformColor(p.id) }">
+                    <img
+                      v-if="appStore.accounts[p.id]?.avatar && !avatarFailedMap[p.id]"
+                      :src="appStore.accounts[p.id]?.avatar"
+                      :alt="appStore.accounts[p.id]?.nickname || p.label"
+                      class="acc-avatar-img"
+                      referrerpolicy="no-referrer"
+                      @error="avatarFailedMap[p.id] = true"
+                    />
+                    <span v-else-if="appStore.accounts[p.id]?.cookie">
+                      {{ (appStore.accounts[p.id]?.nickname || p.label).slice(0, 1).toUpperCase() }}
+                    </span>
+                    <span v-else class="acc-dot" :style="{ background: getPlatformColor(p.id) }" />
+                  </div>
+                  <div class="acc-info">
+                    <div class="acc-name">{{ p.label }}</div>
+                    <div class="acc-status">
+                      <template v-if="appStore.accounts[p.id]?.cookie">
+                        <span class="badge badge-success">已登录</span>
+                        <span class="acc-nick ellipsis">
+                          {{ appStore.accounts[p.id]?.nickname || '已保存凭据' }}
+                        </span>
+                      </template>
+                      <span v-else class="muted">未登录</span>
+                    </div>
+                    <div v-if="appStore.accountProfileErrors[p.id]" class="acc-profile-err">
+                      资料异常：{{ appStore.accountProfileErrors[p.id] }}
+                    </div>
+                  </div>
+                </div>
+
+                <div class="acc-actions">
+                  <button
+                    type="button"
+                    class="btn btn-primary btn-sm"
+                    @click="openAccountQrModal(p.id, { forceRescan: Boolean(appStore.accounts[p.id]?.cookie) })"
+                  >
+                    <Icons name="qr" :size="14" />
+                    {{ appStore.accounts[p.id]?.cookie ? '重新扫码' : '扫码登录' }}
+                  </button>
+                  <button
+                    v-if="appStore.accounts[p.id]?.cookie"
+                    type="button"
+                    class="btn btn-outline btn-sm"
+                    :disabled="Boolean(appStore.refreshingPlatformProfile[p.id])"
+                    @click="refreshPlatformAccountProfile(p.id)"
+                  >
+                    <Icons
+                      name="refresh"
+                      :size="13"
+                      :class="{ spin: Boolean(appStore.refreshingPlatformProfile[p.id]) }"
+                    />
+                    刷新资料
+                  </button>
+                  <button type="button" class="btn btn-outline btn-sm" @click="openCookieModal(p.id)">
+                    粘贴 Cookie
+                  </button>
+                  <button
+                    v-if="appStore.accounts[p.id]?.cookie"
+                    type="button"
+                    class="btn btn-danger btn-sm"
+                    @click="confirmLogout(p.id)"
+                  >
+                    退出
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- 1.5 首页栏目排序 -->
-    <section
-      v-if="matchesSection(['首页', '栏目', '排序', '顺序', '推荐', '国际首页', 'YouTube'])"
-      id="settings-home-order"
-      class="card section-card"
-    >
-      <div class="section-title-row">
-        <div>
-          <h2>首页栏目排序</h2>
-          <p class="section-desc">
-            调整国内首页与 YouTube 国际首页各板块的展示顺序，修改后立即在首页生效
-          </p>
-        </div>
-        <button
-          type="button"
-          class="btn btn-outline btn-sm"
-          @click="resetHomeSectionOrder(activeOrderGroup)"
-        >
-          恢复该组默认
-        </button>
-      </div>
-
-      <div class="order-group-tabs" role="tablist" aria-label="首页排序分组">
-        <button
-          v-for="g in HOME_ORDER_GROUPS"
-          :key="g.id"
-          type="button"
-          role="tab"
-          class="chip"
-          :class="{ active: activeOrderGroup === g.id }"
-          :aria-selected="activeOrderGroup === g.id"
-          @click="activeOrderGroup = g.id"
-        >
-          {{ g.label }}
-        </button>
-      </div>
-
-      <p class="section-desc">{{ currentOrderGroupMeta.desc }}</p>
-
-      <div class="order-list">
-        <div
-          v-for="(itemId, idx) in currentOrderItems"
-          :key="`${activeOrderGroup}_${itemId}`"
-          class="order-row card-subtle"
-        >
-          <span class="order-rank tabular">{{ idx + 1 }}</span>
-          <div class="order-label-wrap">
-            <strong>{{ HOME_SECTION_LABELS[itemId] || itemId }}</strong>
-            <span class="order-key tabular">{{ itemId }}</span>
-          </div>
-          <div class="order-ops">
-            <button
-              type="button"
-              class="btn btn-outline btn-sm"
-              :disabled="idx === 0"
-              title="上移"
-              aria-label="上移"
-              @click="moveHomeSection(idx, -1)"
-            >
-              <Icons name="arrow-up" :size="14" />
-              上移
-            </button>
-            <button
-              type="button"
-              class="btn btn-outline btn-sm"
-              :disabled="idx === currentOrderItems.length - 1"
-              title="下移"
-              aria-label="下移"
-              @click="moveHomeSection(idx, 1)"
-            >
-              <Icons name="arrow-down" :size="14" />
-              下移
-            </button>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 2. 自定义音源分区（BRIEF 明确要求：自定义音源在设置页分区） -->
+    <!-- 2. 自定义音源 -->
     <section
       v-if="matchesSection(['自定义音源', '音源', '脚本', 'LX', '探活', '默认音源', 'GD', '兜底'])"
       id="settings-sources"
-      class="card section-card"
+      class="card group-card"
+      style="--stagger: 1"
     >
-      <div class="section-title-row">
-        <div>
+      <button
+        type="button"
+        class="group-header"
+        :aria-expanded="isGroupExpanded('sources')"
+        @click="toggleGroup('sources')"
+      >
+        <span class="group-icon-badge">
+          <Icons name="sliders" :size="17" />
+        </span>
+        <div class="group-header-text">
           <h2>自定义音源</h2>
           <p class="section-desc">
-            已启用 {{ enabledSourcesCount }} / 共 {{ appStore.sources.length }} 个自定义音源 ·
-            支持 LX 脚本 Worker 执行、默认源目录动态恢复与一键探活（超时自动关闭，可用自动开启）
+            已启用 {{ enabledSourcesCount }} / 共 {{ appStore.sources.length }} 个音源 · LX 脚本执行、一键探活与默认源恢复
           </p>
         </div>
+        <span class="group-chevron" :class="{ rotated: !isGroupExpanded('sources') }">
+          <Icons name="chevron-down" :size="16" />
+        </span>
+      </button>
 
-        <button
-          v-if="appStore.sources.length"
-          type="button"
-          class="btn btn-outline btn-sm"
-          @click="
-            sourceSelecting = !sourceSelecting;
-            selectedSourceIds = new Set();
-          "
-        >
-          {{ sourceSelecting ? '退出多选' : '多选删除' }}
-        </button>
-      </div>
+      <div class="group-collapse" :data-expanded="isGroupExpanded('sources')">
+        <div class="group-collapse-inner">
+          <div class="group-body">
+            <div v-if="sourceSelecting" class="source-toolbar select-mode">
+              <span class="select-count">
+                已选 {{ selectedSourceIds.size }} / {{ appStore.sources.length }} 个音源
+              </span>
+              <div class="toolbar-btns">
+                <button type="button" class="btn btn-outline btn-sm" @click="toggleSelectAllSources">
+                  {{ selectedSourceIds.size === appStore.sources.length ? '取消全选' : '全选' }}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-danger btn-sm"
+                  :disabled="!selectedSourceIds.size"
+                  @click="confirmDeleteSelectedSources"
+                >
+                  删除所选 ({{ selectedSourceIds.size }})
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-sm"
+                  @click="
+                    sourceSelecting = false;
+                    selectedSourceIds = new Set();
+                  "
+                >
+                  完成
+                </button>
+              </div>
+            </div>
 
-      <!-- 多选工具条或主操作栏 -->
-      <div v-if="sourceSelecting" class="source-toolbar select-mode">
-        <span class="select-count">已选 {{ selectedSourceIds.size }} / {{ appStore.sources.length }} 个音源</span>
-        <div class="toolbar-btns">
-          <button type="button" class="btn btn-outline btn-sm" @click="toggleSelectAllSources">
-            {{ selectedSourceIds.size === appStore.sources.length ? '取消全选' : '全选' }}
-          </button>
-          <button
-            type="button"
-            class="btn btn-danger btn-sm"
-            :disabled="!selectedSourceIds.size"
-            @click="confirmDeleteSelectedSources"
-          >
-            删除所选 ({{ selectedSourceIds.size }})
-          </button>
-        </div>
-      </div>
-
-      <div v-else class="source-toolbar">
-        <button type="button" class="btn btn-tonal btn-sm" @click="openImportModal('paste')">
-          <Icons name="code" :size="15" />
-          粘贴脚本
-        </button>
-        <button type="button" class="btn btn-tonal btn-sm" @click="openImportModal('url')">
-          <Icons name="plus" :size="15" />
-          链接导入
-        </button>
-        <button type="button" class="btn btn-outline btn-sm" @click="openImportModal('batch')">
-          批量导入链接
-        </button>
-        <button
-          type="button"
-          class="btn btn-primary btn-sm"
-          :disabled="appStore.sourcesProbing || !appStore.sources.length"
-          @click="handleProbeSources"
-        >
-          <Icons name="refresh" :size="14" :class="{ spin: appStore.sourcesProbing }" />
-          {{ appStore.sourcesProbing ? '探活中…' : '一键探活' }}
-        </button>
-        <button
-          type="button"
-          class="btn btn-outline btn-sm"
-          :disabled="appStore.sourcesBusy"
-          @click="confirmRestoreDefaults"
-        >
-          {{ appStore.sourcesBusy ? '恢复中…' : '恢复默认音源' }}
-        </button>
-      </div>
-
-      <p v-if="appStore.sourcesNotice" class="source-notice">
-        {{ appStore.sourcesNotice }}
-      </p>
-
-      <!-- GD音乐台兜底源说明 -->
-      <div class="gd-banner card-subtle">
-        <div>
-          <strong>GD音乐台兜底源 · 内置</strong>
-          <p class="section-desc">
-            播放竞速（直链 / 自定义源 / 跨平台并行）无结果时自动触发兜底，失败自动探活重试。
-          </p>
-        </div>
-        <span class="badge badge-accent">内置兜底</span>
-      </div>
-
-      <!-- 音源列表 -->
-      <div v-if="appStore.sources.length" class="sources-list">
-        <div
-          v-for="(src, idx) in appStore.sources"
-          :key="src.id"
-          class="source-row card-subtle"
-        >
-          <input
-            v-if="sourceSelecting"
-            type="checkbox"
-            :checked="selectedSourceIds.has(src.id)"
-            @change="toggleSelectSource(src.id)"
-          />
-          <span v-else class="source-idx">#{{ idx + 1 }}</span>
-
-          <div class="source-main">
-            <div class="source-name-row">
-              <strong class="ellipsis">{{ src.name }}</strong>
-              <span class="badge">{{ formatSourceOrigin(src.origin) }}</span>
-              <span
-                v-if="src.probe !== undefined"
-                class="badge"
-                :class="
-                  formatProbeInfo(src.probe).status === 'ok'
-                    ? 'badge-success'
-                    : formatProbeInfo(src.probe).status === 'timeout'
-                      ? 'badge-warning'
-                      : formatProbeInfo(src.probe).status === 'fail'
-                        ? 'badge-danger'
-                        : ''
+            <div v-else class="source-toolbar">
+              <button type="button" class="btn btn-tonal btn-sm" @click="openImportModal('paste')">
+                <Icons name="code" :size="15" />
+                粘贴脚本
+              </button>
+              <button type="button" class="btn btn-tonal btn-sm" @click="openImportModal('url')">
+                <Icons name="plus" :size="15" />
+                链接导入
+              </button>
+              <button type="button" class="btn btn-outline btn-sm" @click="openImportModal('batch')">
+                批量导入链接
+              </button>
+              <button
+                type="button"
+                class="btn btn-primary btn-sm"
+                :disabled="appStore.sourcesProbing || !appStore.sources.length"
+                @click="handleProbeSources"
+              >
+                <Icons name="refresh" :size="14" :class="{ spin: appStore.sourcesProbing }" />
+                {{ appStore.sourcesProbing ? '探活中…' : '一键探活' }}
+              </button>
+              <button
+                type="button"
+                class="btn btn-outline btn-sm"
+                :disabled="appStore.sourcesBusy"
+                @click="confirmRestoreDefaults"
+              >
+                {{ appStore.sourcesBusy ? '恢复中…' : '恢复默认音源' }}
+              </button>
+              <button
+                v-if="appStore.sources.length"
+                type="button"
+                class="btn btn-ghost btn-sm"
+                @click="
+                  sourceSelecting = true;
+                  selectedSourceIds = new Set();
                 "
               >
-                {{ formatProbeInfo(src.probe).label }}
-              </span>
+                多选删除
+              </button>
             </div>
-            <div class="source-id ellipsis">{{ src.id }}</div>
-          </div>
 
-          <div class="source-ops">
-            <button
-              type="button"
-              class="btn btn-ghost btn-sm"
-              @click="inspectingSource = src"
-            >
-              查看详情
-            </button>
-            <button
-              type="button"
-              class="switch"
-              :class="{ checked: src.enabled }"
-              :title="src.enabled ? '停用该音源' : '启用该音源'"
-              @click="handleToggleSource(src.id, !src.enabled)"
-            >
-              <span class="switch-thumb" />
-            </button>
-            <button
-              type="button"
-              class="btn-icon"
-              title="删除音源"
-              @click="confirmDeleteSingleSource(src)"
-            >
-              <Icons name="trash" :size="15" />
-            </button>
+            <p v-if="appStore.sourcesNotice" class="source-notice">
+              {{ appStore.sourcesNotice }}
+            </p>
+
+            <div class="gd-banner card-subtle">
+              <div>
+                <strong>GD音乐台兜底源 · 内置</strong>
+                <p class="section-desc">
+                  播放竞速（直链 / 自定义源 / 跨平台并行）无结果时自动触发兜底，失败自动探活重试。
+                </p>
+              </div>
+              <span class="badge badge-accent">内置兜底</span>
+            </div>
+
+            <div v-if="appStore.sources.length" class="sources-list">
+              <div
+                v-for="(src, idx) in appStore.sources"
+                :key="src.id"
+                class="source-row card-subtle"
+              >
+                <input
+                  v-if="sourceSelecting"
+                  type="checkbox"
+                  :checked="selectedSourceIds.has(src.id)"
+                  @change="toggleSelectSource(src.id)"
+                />
+                <span v-else class="source-idx">#{{ idx + 1 }}</span>
+
+                <div class="source-main">
+                  <div class="source-name-row">
+                    <strong class="ellipsis">{{ src.name }}</strong>
+                    <span class="badge">{{ formatSourceOrigin(src.origin) }}</span>
+                    <span
+                      v-if="src.probe !== undefined"
+                      class="badge"
+                      :class="
+                        formatProbeInfo(src.probe).status === 'ok'
+                          ? 'badge-success'
+                          : formatProbeInfo(src.probe).status === 'timeout'
+                            ? 'badge-warning'
+                            : formatProbeInfo(src.probe).status === 'fail'
+                              ? 'badge-danger'
+                              : ''
+                      "
+                    >
+                      {{ formatProbeInfo(src.probe).label }}
+                    </span>
+                  </div>
+                  <div class="source-id ellipsis">{{ src.id }}</div>
+                </div>
+
+                <div class="source-ops">
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-sm"
+                    @click="inspectingSource = src"
+                  >
+                    查看详情
+                  </button>
+                  <button
+                    type="button"
+                    class="switch"
+                    :class="{ checked: src.enabled }"
+                    :title="src.enabled ? '停用该音源' : '启用该音源'"
+                    @click="handleToggleSource(src.id, !src.enabled)"
+                  >
+                    <span class="switch-thumb" />
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-icon"
+                    title="删除音源"
+                    @click="confirmDeleteSingleSource(src)"
+                  >
+                    <Icons name="trash" :size="15" />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div v-else class="empty-sources card-subtle">
+              <p>暂无自定义音源，可点击「恢复默认音源」动态拉取默认源，或自行粘贴/链接导入脚本。</p>
+              <button
+                type="button"
+                class="btn btn-primary btn-sm"
+                :disabled="appStore.sourcesBusy"
+                @click="confirmRestoreDefaults"
+              >
+                恢复默认音源
+              </button>
+            </div>
           </div>
         </div>
-      </div>
-
-      <div v-else class="empty-sources card-subtle">
-        <p>暂无自定义音源，可点击「恢复默认音源」动态拉取默认源，或自行粘贴/链接导入脚本。</p>
-        <button
-          type="button"
-          class="btn btn-primary btn-sm"
-          :disabled="appStore.sourcesBusy"
-          @click="confirmRestoreDefaults"
-        >
-          恢复默认音源
-        </button>
       </div>
     </section>
 
@@ -718,135 +736,158 @@ onMounted(() => {
     <section
       v-if="matchesSection(['主题', '外观', '午夜', 'OLED', '深色', '浅色', '封面取色', '强调色', '情绪进度条', '高潮', '动效', '减少动态'])"
       id="settings-appearance"
-      class="card section-card"
+      class="card group-card"
+      style="--stagger: 2"
     >
-      <h2>外观与主题</h2>
+      <button
+        type="button"
+        class="group-header"
+        :aria-expanded="isGroupExpanded('appearance')"
+        @click="toggleGroup('appearance')"
+      >
+        <span class="group-icon-badge">
+          <Icons name="palette" :size="17" />
+        </span>
+        <div class="group-header-text">
+          <h2>外观与主题</h2>
+          <p class="section-desc">纯色主题方案、明暗模式、强调色预设与动效偏好</p>
+        </div>
+        <span class="group-chevron" :class="{ rotated: !isGroupExpanded('appearance') }">
+          <Icons name="chevron-down" :size="16" />
+        </span>
+      </button>
 
-      <div class="glass-theme-block">
-        <div class="setting-label">桌面主题</div>
-        <div class="setting-hint">支持午夜深色、极夜纯黑与晨曦浅色三种纯色简洁视觉方案</div>
-        <div class="theme-cards">
-          <button
-            v-for="t in GLASS_THEMES"
-            :key="t.id"
-            type="button"
-            class="theme-card-btn"
-            :aria-pressed="appStore.settings.glassTheme === t.id && appStore.settings.colorMode !== 'system'"
-            @click="updateSettings('glassTheme', t.id)"
-          >
-            <div class="theme-swatches">
-              <span v-for="(sw, idx) in t.swatches" :key="idx" :style="{ background: sw }" />
+      <div class="group-collapse" :data-expanded="isGroupExpanded('appearance')">
+        <div class="group-collapse-inner">
+          <div class="group-body">
+            <div class="glass-theme-block">
+              <div class="setting-label">桌面主题</div>
+              <div class="setting-hint">支持午夜深色、极夜纯黑与晨曦浅色三种纯色简洁视觉方案</div>
+              <div class="theme-cards">
+                <button
+                  v-for="t in GLASS_THEMES"
+                  :key="t.id"
+                  type="button"
+                  class="theme-card-btn"
+                  :aria-pressed="appStore.settings.glassTheme === t.id && appStore.settings.colorMode !== 'system'"
+                  @click="updateSettings('glassTheme', t.id)"
+                >
+                  <div class="theme-swatches">
+                    <span v-for="(sw, idx) in t.swatches" :key="idx" :style="{ background: sw }" />
+                  </div>
+                  <div class="theme-card-name">{{ t.name }}</div>
+                  <div class="theme-card-desc">{{ t.desc }}</div>
+                </button>
+              </div>
             </div>
-            <div class="theme-card-name">{{ t.name }}</div>
-            <div class="theme-card-desc">{{ t.desc }}</div>
-          </button>
-        </div>
-      </div>
 
-      <div class="setting-row">
-        <div>
-          <div class="setting-label">跟随系统明暗</div>
-          <div class="setting-hint">可切换为跟随操作系统深浅色模式或固定当前主题</div>
-        </div>
-        <div class="segmented">
-          <button
-            v-for="m in colorModes"
-            :key="m.id"
-            type="button"
-            class="seg-btn"
-            :class="{ active: appStore.settings.colorMode === m.id }"
-            @click="updateSettings('colorMode', m.id)"
-          >
-            {{ m.label }}
-          </button>
-        </div>
-      </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-label">跟随系统明暗</div>
+                <div class="setting-hint">可切换为跟随操作系统深浅色模式或固定当前主题</div>
+              </div>
+              <div class="segmented">
+                <button
+                  v-for="m in colorModes"
+                  :key="m.id"
+                  type="button"
+                  class="seg-btn"
+                  :class="{ active: appStore.settings.colorMode === m.id }"
+                  @click="updateSettings('colorMode', m.id)"
+                >
+                  {{ m.label }}
+                </button>
+              </div>
+            </div>
 
-      <div class="preset-block">
-        <div class="setting-label">强调色预设</div>
-        <div class="preset-grid">
-          <button
-            v-for="preset in THEME_PRESETS"
-            :key="preset.id"
-            type="button"
-            class="preset-chip"
-            :class="{ active: appStore.settings.themePreset === preset.id }"
-            @click="updateSettings('themePreset', preset.id)"
-          >
-            <span
-              class="swatch"
-              :style="{
-                background: appStore.effectiveDark ? preset.darkSwatch : preset.lightSwatch,
-              }"
-            />
-            <span>{{ preset.name }}</span>
-          </button>
-        </div>
-      </div>
+            <div class="preset-block">
+              <div class="setting-label">强调色预设</div>
+              <div class="preset-grid">
+                <button
+                  v-for="preset in THEME_PRESETS"
+                  :key="preset.id"
+                  type="button"
+                  class="preset-chip"
+                  :class="{ active: appStore.settings.themePreset === preset.id }"
+                  @click="updateSettings('themePreset', preset.id)"
+                >
+                  <span
+                    class="swatch"
+                    :style="{
+                      background: appStore.effectiveDark ? preset.darkSwatch : preset.lightSwatch,
+                    }"
+                  />
+                  <span>{{ preset.name }}</span>
+                </button>
+              </div>
+            </div>
 
-      <div class="setting-row">
-        <div>
-          <div class="setting-label">封面取色（仅作强调色）</div>
-          <div class="setting-hint">
-            从当前播放专辑封面提取主色作为播放按钮与高亮强调色，背景保持纯色
+            <div class="setting-row">
+              <div>
+                <div class="setting-label">封面取色（仅作强调色）</div>
+                <div class="setting-hint">
+                  从当前播放专辑封面提取主色作为播放按钮与高亮强调色，背景保持纯色
+                </div>
+              </div>
+              <div class="inline-right">
+                <span
+                  v-if="appStore.settings.coverAccentEnabled && appStore.extractedAccent"
+                  class="swatch"
+                  :style="{ background: appStore.extractedAccent.hex }"
+                  :title="`当前提取强调色：${appStore.extractedAccent.hex}`"
+                />
+                <button
+                  type="button"
+                  class="switch"
+                  :class="{ checked: appStore.settings.coverAccentEnabled }"
+                  :aria-checked="appStore.settings.coverAccentEnabled"
+                  role="switch"
+                  @click="updateSettings('coverAccentEnabled', !appStore.settings.coverAccentEnabled)"
+                >
+                  <span class="switch-thumb" />
+                </button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <div class="setting-label">情绪进度条与高潮标记（占位预览）</div>
+                <div class="setting-hint">
+                  在底部播放栏与播放页展示情绪色带与可点击跳转的高潮鼓起段
+                </div>
+              </div>
+              <button
+                type="button"
+                class="switch"
+                :class="{ checked: appStore.settings.moodProgressEnabled }"
+                :aria-checked="appStore.settings.moodProgressEnabled"
+                role="switch"
+                @click="updateSettings('moodProgressEnabled', !appStore.settings.moodProgressEnabled)"
+              >
+                <span class="switch-thumb" />
+              </button>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <div class="setting-label">减少动态效果（Reduced Motion）</div>
+                <div class="setting-hint">
+                  关闭界面过渡动画与逐字扫光动效（同时自动尊重系统 prefers-reduced-motion 设置）
+                </div>
+              </div>
+              <button
+                type="button"
+                class="switch"
+                :class="{ checked: appStore.settings.reducedMotion }"
+                :aria-checked="appStore.settings.reducedMotion"
+                role="switch"
+                @click="updateSettings('reducedMotion', !appStore.settings.reducedMotion)"
+              >
+                <span class="switch-thumb" />
+              </button>
+            </div>
           </div>
         </div>
-        <div class="inline-right">
-          <span
-            v-if="appStore.settings.coverAccentEnabled && appStore.extractedAccent"
-            class="swatch"
-            :style="{ background: appStore.extractedAccent.hex }"
-            :title="`当前提取强调色：${appStore.extractedAccent.hex}`"
-          />
-          <button
-            type="button"
-            class="switch"
-            :class="{ checked: appStore.settings.coverAccentEnabled }"
-            :aria-checked="appStore.settings.coverAccentEnabled"
-            role="switch"
-            @click="updateSettings('coverAccentEnabled', !appStore.settings.coverAccentEnabled)"
-          >
-            <span class="switch-thumb" />
-          </button>
-        </div>
-      </div>
-
-      <div class="setting-row">
-        <div>
-          <div class="setting-label">情绪进度条与高潮标记（占位预览）</div>
-          <div class="setting-hint">
-            在底部播放栏与播放页展示情绪色带与可点击跳转的高潮鼓起段
-          </div>
-        </div>
-        <button
-          type="button"
-          class="switch"
-          :class="{ checked: appStore.settings.moodProgressEnabled }"
-          :aria-checked="appStore.settings.moodProgressEnabled"
-          role="switch"
-          @click="updateSettings('moodProgressEnabled', !appStore.settings.moodProgressEnabled)"
-        >
-          <span class="switch-thumb" />
-        </button>
-      </div>
-
-      <div class="setting-row">
-        <div>
-          <div class="setting-label">减少动态效果（Reduced Motion）</div>
-          <div class="setting-hint">
-            关闭界面过渡动画与逐字扫光动效（同时自动尊重系统 prefers-reduced-motion 设置）
-          </div>
-        </div>
-        <button
-          type="button"
-          class="switch"
-          :class="{ checked: appStore.settings.reducedMotion }"
-          :aria-checked="appStore.settings.reducedMotion"
-          role="switch"
-          @click="updateSettings('reducedMotion', !appStore.settings.reducedMotion)"
-        >
-          <span class="switch-thumb" />
-        </button>
       </div>
     </section>
 
@@ -854,224 +895,374 @@ onMounted(() => {
     <section
       v-if="matchesSection(['播放', '音质', '歌词', '逐字', '喜马拉雅', '续播', '断点'])"
       id="settings-playback"
-      class="card section-card"
+      class="card group-card"
+      style="--stagger: 3"
     >
-      <h2>播放与歌词</h2>
+      <button
+        type="button"
+        class="group-header"
+        :aria-expanded="isGroupExpanded('playback')"
+        @click="toggleGroup('playback')"
+      >
+        <span class="group-icon-badge">
+          <Icons name="waveform" :size="17" />
+        </span>
+        <div class="group-header-text">
+          <h2>播放与歌词</h2>
+          <p class="section-desc">目标音质、逐字歌词与喜马拉雅断点续播</p>
+        </div>
+        <span class="group-chevron" :class="{ rotated: !isGroupExpanded('playback') }">
+          <Icons name="chevron-down" :size="16" />
+        </span>
+      </button>
 
-      <div class="setting-row wrap">
-        <div>
-          <div class="setting-label">音源检测目标音质</div>
-          <div class="setting-hint">当前播放与下载引擎固定优先请求 320kbps，此项仅用于沉浸页手动检测音源时指定探测档位</div>
-        </div>
-        <div class="quality-row">
-          <button
-            v-for="q in qualityOptions"
-            :key="q.id"
-            type="button"
-            class="chip"
-            :class="{ active: appStore.settings.audioQuality === q.id }"
-            :title="q.desc"
-            @click="updateSettings('audioQuality', q.id)"
-          >
-            {{ q.label }}
-          </button>
-        </div>
-      </div>
+      <div class="group-collapse" :data-expanded="isGroupExpanded('playback')">
+        <div class="group-collapse-inner">
+          <div class="group-body">
+            <div class="setting-row wrap">
+              <div>
+                <div class="setting-label">音源检测目标音质</div>
+                <div class="setting-hint">
+                  当前播放与下载引擎固定优先请求 320kbps，此项仅用于沉浸页手动检测音源时指定探测档位
+                </div>
+              </div>
+              <div class="quality-row">
+                <button
+                  v-for="q in qualityOptions"
+                  :key="q.id"
+                  type="button"
+                  class="chip"
+                  :class="{ active: appStore.settings.audioQuality === q.id }"
+                  :title="q.desc"
+                  @click="updateSettings('audioQuality', q.id)"
+                >
+                  {{ q.label }}
+                </button>
+              </div>
+            </div>
 
-      <div class="setting-row">
-        <div>
-          <div class="setting-label">优先使用逐字歌词</div>
-          <div class="setting-hint">存在逐词时间轴（如 QQ 音乐 QRC）时启用平滑逐字高亮</div>
-        </div>
-        <button
-          type="button"
-          class="switch"
-          :class="{ checked: appStore.settings.preferWordLyrics }"
-          @click="updateSettings('preferWordLyrics', !appStore.settings.preferWordLyrics)"
-        >
-          <span class="switch-thumb" />
-        </button>
-      </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-label">优先使用逐字歌词</div>
+                <div class="setting-hint">存在逐词时间轴（如 QQ 音乐 QRC）时启用平滑逐字高亮</div>
+              </div>
+              <button
+                type="button"
+                class="switch"
+                :class="{ checked: appStore.settings.preferWordLyrics }"
+                @click="updateSettings('preferWordLyrics', !appStore.settings.preferWordLyrics)"
+              >
+                <span class="switch-thumb" />
+              </button>
+            </div>
 
-      <div class="setting-row">
-        <div>
-          <div class="setting-label">喜马拉雅断点续播</div>
-          <div class="setting-hint">自动记住喜马拉雅节目播放进度，下次点击直接续播（不缓存音频文件）</div>
-        </div>
-        <div class="inline-right">
-          <button type="button" class="btn btn-ghost btn-sm" @click="clearXimalayaResumes">
-            清空进度
-          </button>
-          <button
-            type="button"
-            class="switch"
-            :class="{ checked: appStore.settings.ximalayaResumeEnabled }"
-            @click="updateSettings('ximalayaResumeEnabled', !appStore.settings.ximalayaResumeEnabled)"
-          >
-            <span class="switch-thumb" />
-          </button>
+            <div class="setting-row">
+              <div>
+                <div class="setting-label">喜马拉雅断点续播</div>
+                <div class="setting-hint">
+                  自动记住喜马拉雅节目播放进度，下次点击直接续播（不缓存音频文件）
+                </div>
+              </div>
+              <div class="inline-right">
+                <button type="button" class="btn btn-ghost btn-sm" @click="clearXimalayaResumes">
+                  清空进度
+                </button>
+                <button
+                  type="button"
+                  class="switch"
+                  :class="{ checked: appStore.settings.ximalayaResumeEnabled }"
+                  @click="updateSettings('ximalayaResumeEnabled', !appStore.settings.ximalayaResumeEnabled)"
+                >
+                  <span class="switch-thumb" />
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- 5. 数据与运行环境 -->
+    <!-- 5. 首页栏目排序 -->
+    <section
+      v-if="matchesSection(['首页', '栏目', '排序', '顺序', '推荐', '国际首页', 'YouTube'])"
+      id="settings-home-order"
+      class="card group-card"
+      style="--stagger: 4"
+    >
+      <button
+        type="button"
+        class="group-header"
+        :aria-expanded="isGroupExpanded('home-order')"
+        @click="toggleGroup('home-order')"
+      >
+        <span class="group-icon-badge">
+          <Icons name="sort" :size="17" />
+        </span>
+        <div class="group-header-text">
+          <h2>首页栏目排序</h2>
+          <p class="section-desc">自定义国内首页与 YouTube 国际首页各板块展示顺序</p>
+        </div>
+        <span class="group-chevron" :class="{ rotated: !isGroupExpanded('home-order') }">
+          <Icons name="chevron-down" :size="16" />
+        </span>
+      </button>
+
+      <div class="group-collapse" :data-expanded="isGroupExpanded('home-order')">
+        <div class="group-collapse-inner">
+          <div class="group-body">
+            <div class="order-top-row">
+              <div class="order-group-tabs" role="tablist" aria-label="首页排序分组">
+                <button
+                  v-for="g in HOME_ORDER_GROUPS"
+                  :key="g.id"
+                  type="button"
+                  role="tab"
+                  class="chip"
+                  :class="{ active: activeOrderGroup === g.id }"
+                  :aria-selected="activeOrderGroup === g.id"
+                  @click="activeOrderGroup = g.id"
+                >
+                  {{ g.label }}
+                </button>
+              </div>
+              <button
+                type="button"
+                class="btn btn-outline btn-sm"
+                @click="resetHomeSectionOrder(activeOrderGroup)"
+              >
+                恢复该组默认
+              </button>
+            </div>
+
+            <p class="section-desc">{{ currentOrderGroupMeta.desc }}</p>
+
+            <div class="order-list">
+              <div
+                v-for="(itemId, idx) in currentOrderItems"
+                :key="`${activeOrderGroup}_${itemId}`"
+                class="order-row card-subtle"
+              >
+                <span class="order-rank tabular">{{ idx + 1 }}</span>
+                <div class="order-label-wrap">
+                  <strong>{{ HOME_SECTION_LABELS[itemId] || itemId }}</strong>
+                  <span class="order-key tabular">{{ itemId }}</span>
+                </div>
+                <div class="order-ops">
+                  <button
+                    type="button"
+                    class="btn btn-outline btn-sm"
+                    :disabled="idx === 0"
+                    title="上移"
+                    aria-label="上移"
+                    @click="moveHomeSection(idx, -1)"
+                  >
+                    <Icons name="arrow-up" :size="14" />
+                    上移
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-outline btn-sm"
+                    :disabled="idx === currentOrderItems.length - 1"
+                    title="下移"
+                    aria-label="下移"
+                    @click="moveHomeSection(idx, 1)"
+                  >
+                    <Icons name="arrow-down" :size="14" />
+                    下移
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. 数据与运行环境 -->
     <section
       v-if="matchesSection(['数据', '备份', '搜索历史', '环境', 'Tauri', '预览', '关于'])"
       id="settings-system"
-      class="card section-card"
+      class="card group-card"
+      style="--stagger: 5"
     >
-      <h2>数据与运行环境</h2>
-
-      <div class="setting-row">
-        <div>
-          <div class="setting-label">当前运行环境</div>
-          <div class="setting-hint">
-            {{
-              tauriEnv
-                ? 'Tauri 2 桌面客户端环境，支持原生文件下载与完整网络请求能力。'
-                : '当前处于浏览器网页预览模式，原生文件系统下载与跨域请求会按降级模式运行。'
-            }}
-          </div>
-        </div>
-        <span class="badge" :class="tauriEnv ? 'badge-success' : 'badge-warning'">
-          {{ tauriEnv ? 'Tauri 桌面端' : '网页预览模式' }}
+      <button
+        type="button"
+        class="group-header"
+        :aria-expanded="isGroupExpanded('system')"
+        @click="toggleGroup('system')"
+      >
+        <span class="group-icon-badge">
+          <Icons name="settings" :size="17" />
         </span>
-      </div>
-
-      <div class="setting-row">
-        <div>
-          <div class="setting-label">本地歌单与历史数据</div>
-          <div class="setting-hint">
-            导出本地歌单、我喜欢与收藏歌单为 JSON 文件，或清理顶栏搜索历史
-          </div>
+        <div class="group-header-text">
+          <h2>数据与运行环境</h2>
+          <p class="section-desc">备份本地歌单、清理历史记录与运行环境信息</p>
         </div>
-        <div class="inline-right">
-          <button type="button" class="btn btn-outline btn-sm" @click="exportLocalPlaylistsBackup">
-            导出歌单备份
-          </button>
-          <button type="button" class="btn btn-ghost btn-sm" @click="clearSearchHistory">
-            清空搜索历史
-          </button>
+        <span class="group-chevron" :class="{ rotated: !isGroupExpanded('system') }">
+          <Icons name="chevron-down" :size="16" />
+        </span>
+      </button>
+
+      <div class="group-collapse" :data-expanded="isGroupExpanded('system')">
+        <div class="group-collapse-inner">
+          <div class="group-body">
+            <div class="setting-row">
+              <div>
+                <div class="setting-label">当前运行环境</div>
+                <div class="setting-hint">
+                  {{
+                    tauriEnv
+                      ? 'Tauri 2 桌面客户端环境，支持原生文件下载与完整网络请求能力。'
+                      : '当前处于浏览器网页预览模式，原生文件系统下载与跨域请求会按降级模式运行。'
+                  }}
+                </div>
+              </div>
+              <span class="badge" :class="tauriEnv ? 'badge-success' : 'badge-warning'">
+                {{ tauriEnv ? 'Tauri 桌面端' : '网页预览模式' }}
+              </span>
+            </div>
+
+            <div class="setting-row">
+              <div>
+                <div class="setting-label">本地歌单与历史数据</div>
+                <div class="setting-hint">
+                  导出本地歌单、我喜欢、收藏与固定歌单为 JSON 文件，或清理顶栏搜索历史
+                </div>
+              </div>
+              <div class="inline-right">
+                <button type="button" class="btn btn-outline btn-sm" @click="exportLocalPlaylistsBackup">
+                  导出歌单备份
+                </button>
+                <button type="button" class="btn btn-ghost btn-sm" @click="clearSearchHistory">
+                  清空搜索历史
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- Cookie 手动导入弹窗 -->
+    <!-- 弹窗（带平滑淡入缩放过渡） -->
     <Teleport to="body">
-      <div
-        v-if="cookieModalPlatform"
-        class="modal-backdrop"
-        @click.self="cookieModalPlatform = null"
-      >
-        <div class="modal-panel">
-          <div class="modal-header">
-            <h3 class="modal-title">粘贴 {{ getPlatformLabel(cookieModalPlatform) }} Cookie</h3>
-            <button type="button" class="btn-icon" @click="cookieModalPlatform = null">
-              <Icons name="x" :size="18" />
-            </button>
-          </div>
-          <div class="modal-body">
-            <label class="setting-label">昵称（可选）</label>
-            <input
-              v-model="nicknameDraft"
-              type="text"
-              class="input"
-              placeholder="便于在侧栏账号卡辨识"
-            />
-            <label class="setting-label">Cookie 内容</label>
-            <textarea
-              v-model="cookieDraft"
-              class="textarea"
-              placeholder="请粘贴完整的平台 Cookie 字符串…"
-            />
-          </div>
-          <div class="modal-footer">
-            <button type="button" class="btn btn-ghost" @click="cookieModalPlatform = null">
-              取消
-            </button>
-            <button type="button" class="btn btn-primary" @click="submitCookieModal">
-              保存凭据
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <!-- 自定义音源导入弹窗 -->
-      <div v-if="importMode" class="modal-backdrop" @click.self="importMode = null">
-        <div class="modal-panel">
-          <div class="modal-header">
-            <h3 class="modal-title">
-              {{
-                importMode === 'paste'
-                  ? '粘贴自定义音源脚本'
-                  : importMode === 'url'
-                    ? '通过链接导入音源'
-                    : '批量导入音源链接'
-              }}
-            </h3>
-            <button type="button" class="btn-icon" @click="importMode = null">
-              <Icons name="x" :size="18" />
-            </button>
-          </div>
-          <div class="modal-body">
-            <input
-              v-if="importMode === 'url'"
-              v-model="importInput"
-              type="url"
-              class="input"
-              placeholder="https://example.com/source.js"
-            />
-            <textarea
-              v-else
-              v-model="importInput"
-              class="textarea"
-              style="min-height: 180px"
-              :placeholder="
-                importMode === 'paste'
-                  ? '在此粘贴完整的 LX 音源 JS 脚本内容…'
-                  : '每行输入一个 http:// 或 https:// 音源脚本链接，支持空格或逗号分隔…'
-              "
-            />
-            <p v-if="importFeedback" class="import-feedback">{{ importFeedback }}</p>
-          </div>
-          <div class="modal-footer">
-            <button type="button" class="btn btn-ghost" :disabled="importBusy" @click="importMode = null">
-              取消
-            </button>
-            <button
-              type="button"
-              class="btn btn-primary"
-              :disabled="importBusy"
-              @click="submitImportSource"
-            >
-              {{ importBusy ? '正在导入…' : '确认导入' }}
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <!-- 音源脚本详情查看弹窗 -->
-      <div v-if="inspectingSource" class="modal-backdrop" @click.self="inspectingSource = null">
-        <div class="modal-panel" style="width: min(680px, 100%)">
-          <div class="modal-header">
-            <h3 class="modal-title">音源详情 · {{ inspectingSource.name }}</h3>
-            <button type="button" class="btn-icon" @click="inspectingSource = null">
-              <Icons name="x" :size="18" />
-            </button>
-          </div>
-          <div class="modal-body">
-            <div class="inspect-meta">
-              <span class="badge">ID：{{ inspectingSource.id }}</span>
-              <span class="badge">来源：{{ formatSourceOrigin(inspectingSource.origin) }}</span>
-              <span class="badge">状态：{{ inspectingSource.enabled ? '已启用' : '已停用' }}</span>
+      <Transition name="modal-pop">
+        <div
+          v-if="cookieModalPlatform"
+          class="modal-backdrop"
+          @click.self="cookieModalPlatform = null"
+        >
+          <div class="modal-panel">
+            <div class="modal-header">
+              <h3 class="modal-title">粘贴 {{ getPlatformLabel(cookieModalPlatform) }} Cookie</h3>
+              <button type="button" class="btn-icon" @click="cookieModalPlatform = null">
+                <Icons name="x" :size="18" />
+              </button>
             </div>
-            <pre class="code-preview">{{ inspectingSource.text }}</pre>
-          </div>
-          <div class="modal-footer">
-            <button type="button" class="btn btn-primary" @click="inspectingSource = null">关闭</button>
+            <div class="modal-body">
+              <label class="setting-label">昵称（可选）</label>
+              <input
+                v-model="nicknameDraft"
+                type="text"
+                class="input"
+                placeholder="便于在侧栏账号卡辨识"
+              />
+              <label class="setting-label">Cookie 内容</label>
+              <textarea
+                v-model="cookieDraft"
+                class="textarea"
+                placeholder="请粘贴完整的平台 Cookie 字符串…"
+              />
+            </div>
+            <div class="modal-footer">
+              <button type="button" class="btn btn-ghost" @click="cookieModalPlatform = null">
+                取消
+              </button>
+              <button type="button" class="btn btn-primary" @click="submitCookieModal">
+                保存凭据
+              </button>
+            </div>
           </div>
         </div>
-      </div>
+      </Transition>
+
+      <Transition name="modal-pop">
+        <div v-if="importMode" class="modal-backdrop" @click.self="importMode = null">
+          <div class="modal-panel">
+            <div class="modal-header">
+              <h3 class="modal-title">
+                {{
+                  importMode === 'paste'
+                    ? '粘贴自定义音源脚本'
+                    : importMode === 'url'
+                      ? '通过链接导入音源'
+                      : '批量导入音源链接'
+                }}
+              </h3>
+              <button type="button" class="btn-icon" @click="importMode = null">
+                <Icons name="x" :size="18" />
+              </button>
+            </div>
+            <div class="modal-body">
+              <input
+                v-if="importMode === 'url'"
+                v-model="importInput"
+                type="url"
+                class="input"
+                placeholder="https://example.com/source.js"
+              />
+              <textarea
+                v-else
+                v-model="importInput"
+                class="textarea"
+                style="min-height: 180px"
+                :placeholder="
+                  importMode === 'paste'
+                    ? '在此粘贴完整的 LX 音源 JS 脚本内容…'
+                    : '每行输入一个 http:// 或 https:// 音源脚本链接，支持空格或逗号分隔…'
+                "
+              />
+              <p v-if="importFeedback" class="import-feedback">{{ importFeedback }}</p>
+            </div>
+            <div class="modal-footer">
+              <button type="button" class="btn btn-ghost" :disabled="importBusy" @click="importMode = null">
+                取消
+              </button>
+              <button
+                type="button"
+                class="btn btn-primary"
+                :disabled="importBusy"
+                @click="submitImportSource"
+              >
+                {{ importBusy ? '正在导入…' : '确认导入' }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </Transition>
+
+      <Transition name="modal-pop">
+        <div v-if="inspectingSource" class="modal-backdrop" @click.self="inspectingSource = null">
+          <div class="modal-panel" style="width: min(680px, 100%)">
+            <div class="modal-header">
+              <h3 class="modal-title">音源详情 · {{ inspectingSource.name }}</h3>
+              <button type="button" class="btn-icon" @click="inspectingSource = null">
+                <Icons name="x" :size="18" />
+              </button>
+            </div>
+            <div class="modal-body">
+              <div class="inspect-meta">
+                <span class="badge">ID：{{ inspectingSource.id }}</span>
+                <span class="badge">来源：{{ formatSourceOrigin(inspectingSource.origin) }}</span>
+                <span class="badge">状态：{{ inspectingSource.enabled ? '已启用' : '已停用' }}</span>
+              </div>
+              <pre class="code-preview">{{ inspectingSource.text }}</pre>
+            </div>
+            <div class="modal-footer">
+              <button type="button" class="btn btn-primary" @click="inspectingSource = null">关闭</button>
+            </div>
+          </div>
+        </div>
+      </Transition>
     </Teleport>
   </div>
 </template>
@@ -1080,8 +1271,8 @@ onMounted(() => {
 .settings-page {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  max-width: 1040px;
+  gap: 16px;
+  max-width: 1020px;
 }
 
 .settings-head {
@@ -1095,6 +1286,7 @@ onMounted(() => {
 .settings-head h1 {
   margin: 0;
   font-size: 22px;
+  font-weight: 700;
 }
 
 .page-sub {
@@ -1107,12 +1299,13 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  width: min(340px, 100%);
+  width: min(320px, 100%);
   padding: 6px 12px;
   border-radius: var(--radius-pill);
   background: var(--color-muted);
   border: 1px solid transparent;
   color: var(--color-fg-muted);
+  transition: border-color var(--dur-fast) var(--ease-standard), background-color var(--dur-fast) var(--ease-standard);
 }
 
 .settings-search:focus-within {
@@ -1120,10 +1313,174 @@ onMounted(() => {
   background: var(--color-card);
 }
 
+.settings-search-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 13px;
+  color: var(--text);
+}
+
+/* Quick Jump Group Pills */
+.settings-nav-pills {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.settings-nav-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 13px;
+  border-radius: var(--radius-pill);
+  background: var(--color-card);
+  border: 1px solid var(--border);
+  color: var(--color-fg-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  transition:
+    background-color var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard);
+}
+
+.settings-nav-pill:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+  color: var(--color-fg);
+}
+
+/* NeriPlayer-inspired Collapsible Grouped Card with Smooth Stagger & Accordion Motion */
+.group-card {
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  animation: groupReveal 240ms var(--ease-emphasized-decel) both;
+  animation-delay: calc(var(--stagger, 0) * 35ms);
+  transition: border-color var(--dur-fast) var(--ease-standard);
+}
+
+.group-card:hover {
+  border-color: var(--border-strong);
+}
+
+@keyframes groupReveal {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.group-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 20px;
+  text-align: left;
+  transition: background-color var(--dur-fast) var(--ease-standard);
+}
+
+.group-header:hover {
+  background: var(--surface-subtle);
+}
+
+.group-icon-badge {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.group-header-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.group-header-text h2 {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--color-fg);
+}
+
+.group-chevron {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: inline-grid;
+  place-items: center;
+  color: var(--color-fg-subtle);
+  flex-shrink: 0;
+  transition: transform var(--dur-medium) var(--ease-emphasized-decel), color var(--dur-fast) var(--ease-standard);
+}
+
+.group-chevron.rotated {
+  transform: rotate(-90deg);
+}
+
+.group-collapse {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows 260ms var(--ease-emphasized-decel),
+    opacity 180ms var(--ease-standard);
+}
+
+.group-collapse[data-expanded='false'] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    grid-template-rows 200ms var(--ease-emphasized-accel),
+    opacity 140ms var(--ease-standard-accel);
+}
+
+.group-collapse-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.group-body {
+  padding: 4px 20px 20px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.group-sub-ops {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 10px;
+}
+
+.section-desc {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
 .glass-theme-block {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  padding-top: 12px;
 }
 
 .theme-cards {
@@ -1141,12 +1498,14 @@ onMounted(() => {
   text-align: left;
   transition:
     border-color var(--dur-fast) var(--ease-standard),
-    background-color var(--dur-fast) var(--ease-standard);
+    background-color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-standard);
 }
 
 .theme-card-btn:hover {
   background: var(--color-muted-hover);
   border-color: var(--border-strong);
+  transform: translateY(-1px);
 }
 
 .theme-card-btn[aria-pressed='true'] {
@@ -1180,43 +1539,6 @@ onMounted(() => {
   line-height: 1.45;
 }
 
-.settings-search-input {
-  flex: 1;
-  min-width: 0;
-  border: none;
-  outline: none;
-  background: transparent;
-  font-size: 13px;
-  color: var(--text);
-}
-
-.section-card {
-  padding: 20px 22px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.section-card h2 {
-  margin: 0;
-  font-size: 16.5px;
-  font-weight: 700;
-}
-
-.section-title-row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.section-desc {
-  margin: 4px 0 0;
-  font-size: 12.5px;
-  color: var(--text-secondary);
-}
-
 .accounts-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
@@ -1228,6 +1550,11 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  transition: background-color var(--dur-fast) var(--ease-standard);
+}
+
+.account-tile:hover {
+  background: var(--color-muted-hover);
 }
 
 .acc-top {
@@ -1270,6 +1597,15 @@ onMounted(() => {
   font-size: 11.5px;
   color: var(--color-destructive);
   line-height: 1.4;
+}
+
+.order-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 12px;
 }
 
 .order-group-tabs {
@@ -1358,11 +1694,13 @@ onMounted(() => {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  padding-top: 12px;
 }
 
 .source-toolbar.select-mode {
   justify-content: space-between;
   padding: 10px 14px;
+  margin-top: 12px;
   border-radius: var(--radius-md);
   background: var(--accent-soft);
 }
@@ -1404,6 +1742,11 @@ onMounted(() => {
   align-items: center;
   gap: 12px;
   padding: 10px 14px;
+  transition: background-color var(--dur-fast) var(--ease-standard);
+}
+
+.source-row:hover {
+  background: var(--color-muted-hover);
 }
 
 .source-idx {
@@ -1460,13 +1803,13 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding-top: 12px;
+  padding-top: 14px;
   border-top: 1px solid var(--border);
 }
 
-.setting-row:first-of-type {
+.group-body > .setting-row:first-child {
   border-top: none;
-  padding-top: 0;
+  padding-top: 12px;
 }
 
 .setting-row.wrap {
@@ -1503,6 +1846,7 @@ onMounted(() => {
   border-radius: 6px;
   font-size: 12.5px;
   color: var(--color-fg-muted);
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
 
 .seg-btn.active {
@@ -1515,7 +1859,7 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding-top: 12px;
+  padding-top: 14px;
   border-top: 1px solid var(--border);
 }
 
@@ -1536,7 +1880,10 @@ onMounted(() => {
   font-size: 13px;
   font-weight: 500;
   color: var(--color-fg-muted);
-  transition: border-color var(--dur-fast) var(--ease-standard), background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+  transition:
+    border-color var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard);
 }
 
 .preset-chip:hover {
@@ -1590,5 +1937,27 @@ onMounted(() => {
   white-space: pre-wrap;
   word-break: break-all;
   user-select: text;
+}
+
+/* Modal Pop Transition */
+.modal-pop-enter-active {
+  transition: opacity var(--dur-medium) var(--ease-emphasized-decel);
+}
+.modal-pop-leave-active {
+  transition: opacity var(--dur-exit) var(--ease-emphasized-accel);
+}
+.modal-pop-enter-active .modal-panel {
+  transition: transform var(--dur-medium) var(--ease-emphasized-decel);
+}
+.modal-pop-leave-active .modal-panel {
+  transition: transform var(--dur-exit) var(--ease-emphasized-accel);
+}
+.modal-pop-enter-from,
+.modal-pop-leave-to {
+  opacity: 0;
+}
+.modal-pop-enter-from .modal-panel,
+.modal-pop-leave-to .modal-panel {
+  transform: scale(0.96) translateY(6px);
 }
 </style>

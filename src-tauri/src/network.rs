@@ -105,13 +105,14 @@ pub enum Purpose { Api, Script, Stream, Download }
 // host not in NO_PROXY) the proxy resolves DNS instead: forcing no_proxy +
 // local resolution there made proxied playback/download/script import fail
 // even though the API calls that produced the URLs succeeded via the proxy.
-async fn client(url: &Url, purpose: Purpose) -> Result<Client,String> {
+async fn client(url: &Url, purpose: Purpose, read_timeout: Option<Duration>) -> Result<Client,String> {
     let mut builder = Client::builder().redirect(redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10));
     // A read timeout would cut a paused/long audio stream mid-playback;
-    // only bounded API/script responses get one.
+    // only bounded API/script responses get one (respecting longer long-poll timeouts such as WeChat QR).
     if matches!(purpose, Purpose::Api | Purpose::Script) {
-        builder = builder.read_timeout(Duration::from_secs(30));
+        let rt = read_timeout.unwrap_or(Duration::from_secs(30)).max(Duration::from_secs(30));
+        builder = builder.read_timeout(rt);
     }
     if purpose != Purpose::Api {
         match proxy_for(url, |n| std::env::var(n).ok()) {
@@ -138,13 +139,18 @@ async fn client(url: &Url, purpose: Purpose) -> Result<Client,String> {
     builder.build().map_err(|_| "无法创建 HTTP 客户端".into())
 }
 
-pub async fn send(mut url: Url, mut method: Method, mut headers: Fields, mut body: Option<String>,
+pub async fn send(url: Url, method: Method, headers: Fields, body: Option<String>,
                   follow: bool, purpose: Purpose) -> Result<Response,String> {
+    send_with_timeout(url, method, headers, body, follow, purpose, None).await
+}
+
+async fn send_with_timeout(mut url: Url, mut method: Method, mut headers: Fields, mut body: Option<String>,
+                           follow: bool, purpose: Purpose, read_timeout: Option<Duration>) -> Result<Response,String> {
     for _ in 0..=5 {
         if purpose == Purpose::Download && ximalaya(&url) {
             return Err("禁止下载喜马拉雅音频".into());
         }
-        let mut req = client(&url,purpose).await?.request(method.clone(), url.clone());
+        let mut req = client(&url, purpose, read_timeout).await?.request(method.clone(), url.clone());
         for (name,value) in &headers {
             if !matches!(name.to_ascii_lowercase().as_str(),"host"|"content-length"|"transfer-encoding"|"connection"|"proxy-authorization") {
                 req = req.header(name.as_str(),value.as_str());
@@ -184,8 +190,8 @@ pub async fn http_request(request: Request) -> Result<Reply,String> {
         let method: Method = request.method.as_deref().unwrap_or("GET").parse().map_err(|_| "请求方法错误")?;
         if method == Method::CONNECT || method == Method::TRACE {return Err("不支持的请求方法".into())}
         let purpose = if request.script.unwrap_or(false) {Purpose::Script} else {Purpose::Api};
-        let mut res = send(address(&request.url)?,method,request.headers,request.body,
-                           request.redirect.unwrap_or(true),purpose).await?;
+        let mut res = send_with_timeout(address(&request.url)?,method,request.headers,request.body,
+                           request.redirect.unwrap_or(true),purpose,Some(timeout)).await?;
         let status = res.status().as_u16();
         let cookies = if purpose == Purpose::Script {vec![]} else {
             res.headers().get_all(header::SET_COOKIE).iter()

@@ -836,11 +836,11 @@ onMounted(() => {
         <button
           type="button"
           class="btn btn-ghost btn-sm"
-          title="前往歌单广场与官方榜单"
+          title="前往探索"
           @click="navigate({ name: 'discover', tab: 'square' })"
         >
           <Icons name="compass" :size="14" />
-          广场与榜单
+          探索
         </button>
 
         <button

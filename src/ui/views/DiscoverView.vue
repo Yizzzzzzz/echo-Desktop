@@ -1,6 +1,9 @@
 <script setup lang="ts">
 /**
- * 发现页：歌单广场分类（网易云 tags / 热门 / 最新 / 精品）+ 官方榜单（网易云全部榜单 + 核心榜 + B站音乐榜）
+ * 探索页（参考 NeriPlayer 界面布局，保持纯色简洁、按钮无玻璃）：
+ * - 顶部模式切换：歌单广场 / 官方榜单
+ * - 歌单广场：分类维度条（推荐 / 语种 / 风格 / 场景 / 情感 / 主题）+ 对应标签胶囊 + 排序（最热/最新/精品）+ 方形封面网格
+ * - 官方榜单：网易云核心榜速览（飙升/热歌/新歌/私人雷达）+ 网易云全部官方榜单封面网格 + Bilibili 音乐周榜
  */
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import {
@@ -33,10 +36,22 @@ import { formatPlayCount, formatTime, toChineseError } from '../utils/format';
 import CoverImage from '../components/CoverImage.vue';
 import Icons from '../components/Icons.vue';
 
+type TagCategoryId = 'recommend' | 'language' | 'style' | 'scene' | 'mood' | 'theme';
+
+const TAG_CATEGORY_RULES: { id: TagCategoryId; label: string; keywords: string[] }[] = [
+  { id: 'recommend', label: '推荐方式', keywords: ['全部', '华语', '流行', '欧美', '民谣', '摇滚', '说唱', '轻音乐', '电子'] },
+  { id: 'scene', label: '场景', keywords: ['夜晚', '学习', '工作', '午休', '下午茶', '地铁', '驾车', '运动', '旅行', '散步', '酒吧', '清晨'] },
+  { id: 'mood', label: '情绪', keywords: ['怀旧', '清新', '浪漫', '伤感', '治愈', '放松', '孤独', '感动', '兴奋', '快乐', '安静', '思念', '欢快', '励志', '抒情'] },
+  { id: 'style', label: '曲风', keywords: ['流行', '摇滚', '民谣', '电子', '舞曲', '说唱', '轻音乐', '爵士', '乡村', 'R&B', '古典', '民族', '英伦', '金属', '朋克', '蓝调', '雷鬼', '古风', '后摇', 'Bossa'] },
+  { id: 'language', label: '语种', keywords: ['华语', '欧美', '日语', '韩语', '粤语', '小语种'] },
+  { id: 'theme', label: '主题', keywords: ['ACG', '影视原声', '游戏', '翻唱', '吉他', '钢琴', '器乐', '榜单', '00后', '经典', '网络歌曲', 'KTV', '校园', '二次元'] },
+];
+
 const activeTab = ref<'square' | 'charts'>('square');
+const activeTagCat = ref<TagCategoryId>('recommend');
 
 // 歌单广场状态
-const tags = ref<string[]>(['全部']);
+const tags = ref<string[]>(['全部', '华语', '流行', '欧美', '民谣', '摇滚', '说唱', '电子', '轻音乐', 'ACG', '治愈', '怀旧', '夜晚', '运动']);
 const selectedTag = ref('全部');
 const squareMode = ref<'hot' | 'new' | 'hq'>('hot');
 const squareState = reactive({
@@ -83,6 +98,20 @@ const biliState = reactive({
 });
 let biliToken = 0;
 
+const visibleCategoryTags = computed<string[]>(() => {
+  const rule = TAG_CATEGORY_RULES.find((c) => c.id === activeTagCat.value);
+  if (!rule) return tags.value.slice(0, 18);
+  if (activeTagCat.value === 'recommend') {
+    const picked = ['全部', ...tags.value.filter((t) => t !== '全部')].slice(0, 16);
+    return Array.from(new Set(picked));
+  }
+  const matched = tags.value.filter((t) =>
+    rule.keywords.some((kw) => t.toLowerCase().includes(kw.toLowerCase()) || kw.toLowerCase().includes(t.toLowerCase())),
+  );
+  if (matched.length) return matched;
+  return rule.keywords;
+});
+
 watch(
   () => currentRoute(),
   (r) => {
@@ -108,7 +137,9 @@ watch(activeTab, (tab) => {
 async function loadTags(): Promise<void> {
   try {
     const list = await neteasePlaylistTags();
-    tags.value = ['全部', ...list.filter((t) => t && t !== '全部')];
+    if (list.length) {
+      tags.value = ['全部', ...list.filter((t) => t && t !== '全部')];
+    }
   } catch {
     // 保留默认分类标签
   }
@@ -146,7 +177,7 @@ async function loadSquare(reset = true): Promise<void> {
     squareState.hasMore = list.length >= 24;
   } catch (err) {
     if (token !== squareToken) return;
-    squareState.error = toChineseError(err, '加载歌单广场失败');
+    squareState.error = toChineseError(err, '加载探索歌单失败');
   } finally {
     if (token === squareToken) {
       squareState.loading = false;
@@ -268,10 +299,10 @@ onMounted(() => {
   <div class="discover-page">
     <header class="page-head">
       <div>
-        <h1>广场与榜单</h1>
-        <p class="page-sub">浏览网易云分类歌单广场、全部官方榜单与 Bilibili 音乐周榜</p>
+        <h1>探索</h1>
+        <p class="page-sub">按场景、情绪与曲风发现精选歌单，浏览官方排行榜与 Bilibili 音乐周榜</p>
       </div>
-      <div class="mode-switch" role="tablist" aria-label="发现视图">
+      <div class="mode-switch" role="tablist" aria-label="探索视图">
         <button
           type="button"
           role="tab"
@@ -295,63 +326,89 @@ onMounted(() => {
       </div>
     </header>
 
-    <!-- 歌单广场 -->
+    <!-- 歌单广场（参考 NeriPlayer 分类面板 + 方形封面网格） -->
     <template v-if="activeTab === 'square'">
-      <section class="card panel">
-        <div class="panel-head wrap">
-          <div class="mode-switch" role="tablist" aria-label="歌单排序">
+      <section class="explore-filter-card card">
+        <div class="explore-cat-row">
+          <div class="explore-cat-tabs" role="tablist" aria-label="标签分类维度">
             <button
+              v-for="cat in TAG_CATEGORY_RULES"
+              :key="cat.id"
               type="button"
               role="tab"
-              class="mode-btn"
-              :class="{ active: squareMode === 'hot' }"
-              @click="selectMode('hot')"
+              class="explore-cat-tab"
+              :class="{ active: activeTagCat === cat.id }"
+              :aria-selected="activeTagCat === cat.id"
+              @click="activeTagCat = cat.id"
             >
-              最热
-            </button>
-            <button
-              type="button"
-              role="tab"
-              class="mode-btn"
-              :class="{ active: squareMode === 'new' }"
-              @click="selectMode('new')"
-            >
-              最新
-            </button>
-            <button
-              type="button"
-              role="tab"
-              class="mode-btn"
-              :class="{ active: squareMode === 'hq' }"
-              @click="selectMode('hq')"
-            >
-              精品歌单
+              {{ cat.label }}
             </button>
           </div>
-          <button
-            type="button"
-            class="btn btn-ghost btn-sm"
-            :disabled="squareState.loading"
-            @click="loadSquare(true)"
-          >
-            <Icons name="refresh" :size="14" :class="{ spin: squareState.loading }" />
-            刷新
-          </button>
+
+          <div class="explore-sort-ops">
+            <div class="mode-switch" role="tablist" aria-label="歌单排序">
+              <button
+                type="button"
+                role="tab"
+                class="mode-btn"
+                :class="{ active: squareMode === 'hot' }"
+                @click="selectMode('hot')"
+              >
+                最热
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="mode-btn"
+                :class="{ active: squareMode === 'new' }"
+                @click="selectMode('new')"
+              >
+                最新
+              </button>
+              <button
+                type="button"
+                role="tab"
+                class="mode-btn"
+                :class="{ active: squareMode === 'hq' }"
+                @click="selectMode('hq')"
+              >
+                精品
+              </button>
+            </div>
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm"
+              :disabled="squareState.loading"
+              @click="loadSquare(true)"
+            >
+              <Icons name="refresh" :size="14" :class="{ spin: squareState.loading }" />
+              刷新
+            </button>
+          </div>
         </div>
 
-        <div class="tags-strip">
-          <button
-            v-for="tag in tags.slice(0, 28)"
-            :key="tag"
-            type="button"
-            class="chip"
-            :class="{ active: selectedTag === tag }"
-            @click="selectTag(tag)"
-          >
-            {{ tag }}
-          </button>
-        </div>
+        <Transition name="tag-swap" mode="out-in">
+          <div :key="activeTagCat" class="tags-strip">
+            <button
+              v-for="tag in visibleCategoryTags"
+              :key="tag"
+              type="button"
+              class="tag-pill"
+              :class="{ active: selectedTag === tag }"
+              @click="selectTag(tag)"
+            >
+              {{ tag }}
+            </button>
+          </div>
+        </Transition>
       </section>
+
+      <div class="section-meta-bar">
+        <span class="current-tag-title">{{ selectedTag }}</span>
+        <span v-if="squareState.items.length" class="current-tag-count tabular">
+          {{ squareState.items.length }} 个歌单
+        </span>
+      </div>
 
       <div v-if="squareState.loading && !squareState.items.length" class="state-box card-subtle">
         <Icons name="loader" :size="18" class="spin" />
@@ -364,24 +421,36 @@ onMounted(() => {
       </div>
 
       <template v-else-if="squareState.items.length">
-        <div class="pl-grid">
+        <div class="cover-grid">
           <button
             v-for="pl in squareState.items"
             :key="`sq_${pl.id}`"
             type="button"
-            class="pl-card card"
+            class="cover-card"
             @click="openPlaylist(pl)"
           >
-            <CoverImage :src="pl.cover" :alt="pl.title" :size="60" :radius="8" />
-            <div class="pl-meta">
-              <div class="pl-title">{{ pl.title }}</div>
-              <div class="pl-sub">
-                <template v-if="formatPlayCount(pl.playCount)">
-                  {{ formatPlayCount(pl.playCount) }}播放
-                </template>
-                <template v-if="pl.trackCount"> · {{ pl.trackCount }} 首</template>
+            <div class="cover-art-wrap">
+              <img
+                v-if="pl.cover"
+                :src="pl.cover"
+                :alt="pl.title"
+                class="cover-art-img"
+                loading="lazy"
+                referrerpolicy="no-referrer"
+              />
+              <div v-else class="cover-art-fallback">
+                <Icons name="library" :size="28" />
               </div>
+              <span v-if="formatPlayCount(pl.playCount)" class="cover-play-badge tabular">
+                <Icons name="play" :size="10" />
+                {{ formatPlayCount(pl.playCount) }}
+              </span>
+              <span class="cover-hover-play" aria-hidden="true">
+                <Icons name="play" :size="18" />
+              </span>
             </div>
+            <div class="cover-card-title">{{ pl.title }}</div>
+            <div v-if="pl.trackCount" class="cover-card-sub">{{ pl.trackCount }} 首</div>
           </button>
         </div>
 
@@ -448,7 +517,7 @@ onMounted(() => {
             :class="{ playing: trackKey(player.state.current) === trackKey(track) }"
             @click="playTrackList(quickChartState.tracks, idx)"
           >
-            <span class="rank-num tabular">{{ idx + 1 }}</span>
+            <span class="rank-num tabular" :class="{ 'is-top': idx < 3 }">{{ idx + 1 }}</span>
             <CoverImage :src="track.cover" :alt="track.title" :size="40" :radius="7" />
             <div class="song-meta">
               <div class="ellipsis song-title">{{ track.title }}</div>
@@ -475,7 +544,7 @@ onMounted(() => {
         </div>
       </section>
 
-      <!-- 网易云全部官方榜单 -->
+      <!-- 网易云全部官方榜单（方形封面网格） -->
       <section class="card panel">
         <div class="panel-head">
           <h2>网易云全部官方榜单</h2>
@@ -492,22 +561,32 @@ onMounted(() => {
           <span>{{ toplistsState.error }}</span>
           <button type="button" class="btn btn-outline btn-sm" @click="loadToplists">重试</button>
         </div>
-        <div v-else class="pl-grid">
+        <div v-else class="cover-grid is-compact">
           <button
             v-for="item in toplistsState.items"
             :key="`tl_${item.id}`"
             type="button"
-            class="pl-card card-subtle"
+            class="cover-card"
             @click="openPlaylist(item)"
           >
-            <CoverImage :src="item.cover" :alt="item.title" :size="54" :radius="8" />
-            <div class="pl-meta">
-              <div class="pl-title">{{ item.title }}</div>
-              <div class="pl-sub">
-                网易云榜单
-                <template v-if="item.trackCount != null"> · {{ item.trackCount }} 首</template>
+            <div class="cover-art-wrap">
+              <img
+                v-if="item.cover"
+                :src="item.cover"
+                :alt="item.title"
+                class="cover-art-img"
+                loading="lazy"
+                referrerpolicy="no-referrer"
+              />
+              <div v-else class="cover-art-fallback">
+                <Icons name="library" :size="26" />
               </div>
+              <span class="cover-hover-play" aria-hidden="true">
+                <Icons name="play" :size="18" />
+              </span>
             </div>
+            <div class="cover-card-title">{{ item.title }}</div>
+            <div v-if="item.trackCount != null" class="cover-card-sub">{{ item.trackCount }} 首</div>
           </button>
         </div>
       </section>
@@ -578,7 +657,9 @@ onMounted(() => {
             :class="{ playing: trackKey(player.state.current) === trackKey(track) }"
             @click="playTrackList(biliState.tracks, idx)"
           >
-            <span class="rank-num tabular">{{ track.raw?.rank || idx + 1 }}</span>
+            <span class="rank-num tabular" :class="{ 'is-top': idx < 3 }">
+              {{ track.raw?.rank || idx + 1 }}
+            </span>
             <CoverImage :src="track.cover" :alt="track.title" :size="40" :radius="7" />
             <div class="song-meta">
               <div class="ellipsis song-title">{{ track.title }}</div>
@@ -613,7 +694,7 @@ onMounted(() => {
   display: flex;
   flex-direction: column;
   gap: 18px;
-  max-width: 1200px;
+  max-width: 1220px;
 }
 
 .page-head {
@@ -627,6 +708,7 @@ onMounted(() => {
 .page-head h1 {
   margin: 0;
   font-size: 22px;
+  font-weight: 700;
 }
 
 .page-sub {
@@ -649,6 +731,7 @@ onMounted(() => {
   font-size: 12.5px;
   font-weight: 500;
   color: var(--color-fg-muted);
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
 
 .mode-btn:hover {
@@ -661,11 +744,234 @@ onMounted(() => {
   font-weight: 600;
 }
 
+/* NeriPlayer-inspired Explore Filter Card (pure solid, flat buttons) */
+.explore-filter-card {
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.explore-cat-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.explore-cat-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.explore-cat-tab {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-fg-muted);
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+}
+
+.explore-cat-tab:hover {
+  background: var(--surface-hover);
+  color: var(--color-fg);
+}
+
+.explore-cat-tab.active {
+  background: var(--surface-active);
+  color: var(--color-fg);
+  font-weight: 600;
+}
+
+.explore-sort-ops {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tags-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tag-pill {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: var(--radius-pill);
+  font-size: 13px;
+  font-weight: 500;
+  background: var(--color-muted);
+  color: var(--color-fg-muted);
+  transition:
+    background-color var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard);
+}
+
+.tag-pill:hover {
+  background: var(--color-muted-hover);
+  color: var(--color-fg);
+}
+
+.tag-pill.active {
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-weight: 600;
+}
+
+.tag-swap-enter-active,
+.tag-swap-leave-active {
+  transition: opacity 150ms var(--ease-standard), transform 150ms var(--ease-standard);
+}
+
+.tag-swap-enter-from {
+  opacity: 0;
+  transform: translateY(4px);
+}
+
+.tag-swap-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+.section-meta-bar {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.current-tag-title {
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.current-tag-count {
+  font-size: 12px;
+  color: var(--color-fg-subtle);
+}
+
+/* Square Cover Card Grid */
+.cover-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 18px 16px;
+}
+
+.cover-grid.is-compact {
+  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  gap: 14px;
+}
+
+.cover-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: left;
+  min-width: 0;
+  transition: transform var(--dur-fast) var(--ease-standard);
+}
+
+.cover-card:hover {
+  transform: translateY(-2px);
+}
+
+.cover-art-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: var(--color-muted);
+  border: 1px solid var(--border);
+}
+
+.cover-art-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 260ms var(--ease-emphasized-decel);
+}
+
+.cover-card:hover .cover-art-img {
+  transform: scale(1.04);
+}
+
+.cover-art-fallback {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  color: var(--color-fg-subtle);
+}
+
+.cover-play-badge {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: rgba(10, 12, 18, 0.72);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.cover-hover-play {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  display: inline-grid;
+  place-items: center;
+  opacity: 0;
+  transform: translateY(4px);
+  transition:
+    opacity var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-emphasized-decel);
+}
+
+.cover-card:hover .cover-hover-play {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.cover-card-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--color-fg);
+  line-height: 1.38;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.cover-card-sub {
+  font-size: 12px;
+  color: var(--color-fg-muted);
+  margin-top: -4px;
+}
+
 .panel {
   padding: 16px 18px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
 }
 
 .panel-head {
@@ -692,12 +998,6 @@ onMounted(() => {
   flex-wrap: wrap;
 }
 
-.tags-strip {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
 .period-select {
   height: 28px;
   padding: 0 8px;
@@ -706,46 +1006,6 @@ onMounted(() => {
   background: var(--color-muted);
   color: var(--color-fg);
   font-size: 12px;
-}
-
-.pl-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 10px;
-}
-
-.pl-card {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px;
-  text-align: left;
-  transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
-}
-
-.pl-card:hover {
-  background: var(--surface-hover);
-  border-color: var(--border-strong);
-}
-
-.pl-meta {
-  flex: 1;
-  min-width: 0;
-}
-
-.pl-title {
-  font-size: 13.5px;
-  font-weight: 600;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.pl-sub {
-  font-size: 12px;
-  color: var(--text-secondary);
-  margin-top: 3px;
 }
 
 .tracks-grid {
@@ -762,6 +1022,7 @@ onMounted(() => {
   border-radius: var(--radius-sm);
   background: var(--color-muted);
   cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-standard);
 }
 
 .song-row:hover {
@@ -776,8 +1037,13 @@ onMounted(() => {
   width: 22px;
   text-align: center;
   font-size: 12px;
+  font-weight: 600;
   color: var(--text-muted);
   flex-shrink: 0;
+}
+
+.rank-num.is-top {
+  color: var(--accent);
 }
 
 .song-meta {
@@ -800,15 +1066,21 @@ onMounted(() => {
   display: flex;
   align-items: center;
   gap: 2px;
+  flex-shrink: 0;
+}
+
+.song-ops .btn-icon {
+  width: 28px;
+  height: 28px;
 }
 
 .state-box {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 10px;
   padding: 28px 16px;
-  color: var(--text-secondary);
+  color: var(--text-muted);
   font-size: 13px;
 }
 
@@ -816,7 +1088,7 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   padding: 12px 14px;
   border-radius: var(--radius-sm);
   background: var(--color-destructive-soft);

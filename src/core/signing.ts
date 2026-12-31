@@ -47,8 +47,8 @@ function device(): Device {
   return { guid, mac, mid: BigInt('0x' + Spark.hash(guid + mac)).toString(), dfid: '-' }
 }
 async function gateway(d: Device, path: string, extra: Row, body?: string, digest?: string, router?: string) {
-  const clienttime = String(Math.floor(Date.now() / 1000))
-  const params: Row = { dfid: d.dfid, uuid: '-', mid: d.mid, appid: '1005', clientver: '20489', clienttime, ...extra }
+  const clienttime = String(extra.clienttime ?? Math.floor(Date.now() / 1000))
+  const params: Row = { dfid: d.dfid, uuid: '-', mid: d.mid, appid: '1005', clientver: '20489', ...extra, clienttime }
   const android = !!body || router != null
   params.signature = kgSignature(params, android ? 'OIlwieks28dk2k092lksi2UIkp' : 'NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt', body, !android)
   const headers = {
@@ -92,7 +92,17 @@ function registered(invalid?: string) {
   const d = loadJSON<Device | null>('kg.device', null) || device()
   if (d.dfid && d.dfid !== '-' && d.dfid !== invalid) return Promise.resolve(d)
   d.dfid = '-'
+  if (invalid) saveJSON('kg.device', d)
   return registering ??= register(d).then(() => d).finally(() => { registering = undefined })
+}
+function kgErrorMessage(code: number, r: Row): string {
+  const msg = String(r.error_msg ?? r.errmsg ?? r.msg ?? r.message ?? '').trim()
+  if (code === 20028) return '酷狗设备注册失效 (20028)，请重试'
+  if (code === 20006) return '酷狗签名或时间校验失败 (20006)，请重试或检查系统时间'
+  if (code === 20017 || code === 20018 || /token|登录|过期/i.test(msg)) {
+    return `酷狗登录凭据失效 (${code})，请重新扫码登录`
+  }
+  return `酷狗接口或鉴权失败 ${code}${msg ? '（' + msg + '）' : ''}，请检查登录状态`
 }
 export async function kgRequest(path: string, params: Row, router?: string, body?: Row): Promise<Row> {
   let invalid: string | undefined
@@ -101,17 +111,34 @@ export async function kgRequest(path: string, params: Row, router?: string, body
     const r = await gateway(d, path, params, body && JSON.stringify(body), undefined, router)
     const code = Number(r.error_code ?? r.errcode ?? r.code ?? 0)
     if (code === 20028 && !attempt) { invalid = d.dfid; continue }
-    if (![0, 200].includes(code) || Number(r.status ?? 1) !== 1 || !r.data)
-      throw Error('酷狗接口或鉴权失败 ' + code + '，请检查登录状态')
+    if (![0, 200].includes(code) || Number(r.status ?? 1) !== 1 || !r.data) {
+      const err = Error(kgErrorMessage(code, r)) as Error & { kgCode?: number }
+      err.kgCode = code
+      throw err
+    }
     return r.data
   }
   throw Error('酷狗设备注册失效')
 }
 export async function kgUserDetail(userid: number, token: string): Promise<Row> {
-  const now = Math.floor(Date.now() / 1000)
-  const p = envelope({ token, clienttime: now }).toUpperCase()
-  return kgRequest('/v3/get_my_info', { plat: 1, userid, token }, 'usercenter.kugou.com',
-    { visit_time: now, usertype: 1, p, userid })
+  // Ensure device is registered first so p.clienttime matches gateway clienttime on the exact second.
+  await registered()
+  const requestWith = async (path: '/v3/get_my_info' | '/v2/get_my_info') => {
+    const now = Math.floor(Date.now() / 1000)
+    const p = envelope({ token, clienttime: now }).toUpperCase()
+    return kgRequest(path, { plat: 1, userid, token, clienttime: String(now) }, 'usercenter.kugou.com',
+      { visit_time: now, usertype: 1, p, userid })
+  }
+  try {
+    return await requestWith('/v3/get_my_info')
+  } catch (err) {
+    // Live Kugou usercenter may reject /v3/get_my_info with 20006 while /v2/get_my_info accepts the same RSA p envelope.
+    const code = (err as { kgCode?: number })?.kgCode
+    if (code === 20006 || code === 20010) {
+      return await requestWith('/v2/get_my_info')
+    }
+    throw err
+  }
 }
 export function kgLoginApi(path: string, extra: Row) {
   return kgRequest(path, { plat: 4, srcappid: 2919, ...extra })

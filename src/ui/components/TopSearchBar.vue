@@ -102,9 +102,6 @@ const accountPlaylistScopeHint = computed(() => {
   }
   return '';
 });
-const activeDownloadCount = computed(
-  () => appStore.downloads.filter((d) => d.status === 'downloading').length,
-);
 
 async function executeSearch(resetPage = true): Promise<void> {
   const q = keyword.value.trim();
@@ -341,15 +338,6 @@ function openXimalayaAlbumFromTrack(track: Track): void {
       isXimalayaAlbum: true,
     },
   });
-}
-
-function openLyricsStageQuick(): void {
-  if (!player.state.current) {
-    showToast('当前暂无正在播放的歌曲', 'info', 2000);
-    return;
-  }
-  appStore.nowPlayingFocusLyrics = true;
-  appStore.nowPlayingOpen = true;
 }
 
 function cycleThemeQuick(): void {
@@ -819,29 +807,6 @@ onBeforeUnmount(() => {
         </span>
       </button>
 
-      <button
-        type="button"
-        class="pill-btn"
-        title="前往下载管理"
-        @click="navigate({ name: 'library', tab: 'downloads' })"
-      >
-        <Icons name="download" :size="14" />
-        <span class="pill-label">下载</span>
-        <span v-if="activeDownloadCount > 0" class="pill-badge tabular">
-          {{ activeDownloadCount }}
-        </span>
-      </button>
-
-      <button
-        type="button"
-        class="pill-btn pill-primary"
-        title="打开沉浸式逐字歌词舞台 (L)"
-        @click="openLyricsStageQuick"
-      >
-        <Icons name="lyrics" :size="14" />
-        <span class="pill-label">逐字歌词</span>
-      </button>
-
       <span
         v-if="!tauriEnv"
         class="badge badge-warning env-badge"
@@ -870,19 +835,38 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .topbar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
   height: var(--topbar-h);
   display: flex;
   align-items: center;
   gap: 12px;
   padding: 0 18px 0 20px;
-  border-bottom: 1px solid var(--border);
-  background: var(--chrome-topbar-bg);
-  backdrop-filter: blur(var(--blur-chrome));
-  -webkit-backdrop-filter: blur(var(--blur-chrome));
-  position: relative;
+  background: linear-gradient(
+    to bottom,
+    var(--chrome-topbar-bg) 0%,
+    var(--chrome-topbar-bg) 78%,
+    var(--chrome-topbar-edge) 100%
+  );
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
   z-index: 40;
   flex-shrink: 0;
   -webkit-app-region: drag;
+}
+
+.topbar::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background: var(--border);
+  opacity: 0.55;
+  pointer-events: none;
 }
 
 .topbar-left,
@@ -910,7 +894,7 @@ onBeforeUnmount(() => {
 }
 
 .search-anchor {
-  flex: 0 1 360px;
+  flex: 0 1 380px;
   min-width: 190px;
   width: 100%;
 }
@@ -919,19 +903,24 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 34px;
-  padding: 0 12px;
+  height: 36px;
+  padding: 0 14px;
   border-radius: var(--radius-pill);
-  background: var(--color-muted);
-  border: 1px solid transparent;
+  background: var(--chrome-search-bg);
+  border: 1px solid var(--border);
   transition:
     border-color var(--dur-fast) var(--ease-standard),
-    background-color var(--dur-fast) var(--ease-standard);
+    background-color var(--dur-fast) var(--ease-standard),
+    box-shadow var(--dur-fast) var(--ease-standard);
+}
+
+.search-pill:hover {
+  border-color: var(--border-strong);
 }
 
 .search-pill.open,
 .search-pill:focus-within {
-  background: var(--color-card);
+  background: var(--chrome-search-focus-bg);
   border-color: var(--border-strong);
 }
 

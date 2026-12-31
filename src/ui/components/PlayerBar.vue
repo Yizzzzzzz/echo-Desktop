@@ -339,17 +339,14 @@ function openNowPlaying(focusLyrics = false): void {
 
 <style scoped>
 .player-bar {
-  position: fixed;
-  left: 0;
-  right: 0;
-  bottom: 0;
+  position: relative;
+  width: 100%;
   height: var(--dock-h);
-  z-index: 60;
+  flex-shrink: 0;
+  z-index: 45;
   display: flex;
   flex-direction: column;
   background: var(--chrome-dock-bg);
-  backdrop-filter: blur(var(--blur-chrome));
-  -webkit-backdrop-filter: blur(var(--blur-chrome));
   border-top: 1px solid var(--border);
 }
 

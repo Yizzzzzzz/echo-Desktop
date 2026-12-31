@@ -1,8 +1,10 @@
 <script setup lang="ts">
 /**
- * 我的音乐视图
- * - 顶部个人资料卡：真实头像（加载失败占位）+ 手动刷新资料 + 扫码登录
- * - 分类切换：本地歌单 / 平台歌单同步 / 收藏歌单 / 最近播放 / 下载管理（取消/本地播放/打开目录）/ 平台专属（云盘/关注/稍后再看/喜马拉雅）/ 喜马拉雅续播
+ * 我的音乐视图（同步移动端 + 参考图二结构）：
+ * - 顶部资料卡：真实头像 + 刷新资料 + 扫码登录（已去除播放统计按钮）
+ * - 四卡：我喜欢 / 听歌统计 / 最近播放 / 音源
+ * - 分类排（本地 / 收藏 / 下载 / 各已登录平台）+ 搜索 + 歌单/专辑切换 + 列表（封面/名/歌曲数，支持打开播放与固定到侧栏）
+ * - 保留所有既有功能：网易云云盘/关注歌手、B站稍后再看、喜马拉雅订阅/喜欢/关注/续播、下载取消/本地播放/打开目录、最近播放
  */
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import {
@@ -30,6 +32,7 @@ import {
   enqueueTrack,
   getMergedRecentTracks,
   getPrimaryLoggedInAccount,
+  isPlaylistPinned,
   isTrackLiked,
   navigate,
   openAccountQrModal,
@@ -40,11 +43,12 @@ import {
   removeDownloadRecord,
   replaceCurrentRoute,
   requestDownloadTrack,
-  syncAllLoggedInPlaylists,
   syncPlatformPlaylists,
   toggleFavoritePlaylist,
   toggleLikeTrack,
+  togglePinPlaylist,
   trackKey,
+  type RemotePlaylistRef,
 } from '../state/appStore';
 import {
   formatDurationChinese,
@@ -59,25 +63,22 @@ import CoverImage from '../components/CoverImage.vue';
 import Icons from '../components/Icons.vue';
 import LocatePlayingButton from '../components/LocatePlayingButton.vue';
 
-type LibraryTab =
-  | 'local'
-  | 'synced'
-  | 'favorites'
-  | 'recent'
-  | 'downloads'
-  | 'platform'
-  | 'ximalaya';
-
-type PlatformExtraSub =
+type StaticCategory = 'local' | 'favorites' | 'downloads' | 'recent';
+type ActiveCategory = StaticCategory | `platform:${PlatformId}`;
+type ContentKind = 'playlist' | 'album';
+type SpecialPanel =
+  | null
   | 'netease-cloud'
   | 'netease-artists'
   | 'bili-watchlater'
-  | 'xm-subs'
   | 'xm-liked'
-  | 'xm-following';
+  | 'xm-following'
+  | 'xm-resume';
 
-const activeTab = ref<LibraryTab>('local');
-const platformSub = ref<PlatformExtraSub>('netease-cloud');
+const activeCategory = ref<ActiveCategory>('local');
+const contentKind = ref<ContentKind>('playlist');
+const filterQuery = ref('');
+const specialPanel = ref<SpecialPanel>(null);
 const recentListEl = ref<HTMLElement | null>(null);
 const flashTrackId = ref('');
 const profileAvatarFailed = ref(false);
@@ -130,51 +131,78 @@ const xmFollowingState = reactive({
   error: '',
 });
 
+const loggedInPlatforms = computed<PlatformId[]>(() =>
+  getQrLoginPlatforms()
+    .map((p) => p.id)
+    .filter((id) => Boolean(appStore.accounts[id]?.cookie)),
+);
+
+const activePlatformId = computed<PlatformId | null>(() => {
+  if (!activeCategory.value.startsWith('platform:')) return null;
+  return activeCategory.value.slice('platform:'.length) as PlatformId;
+});
+
 watch(
   () => currentRoute(),
   (r) => {
-    if (r.name === 'library' && r.tab) {
-      if (
-        ['local', 'synced', 'favorites', 'recent', 'downloads', 'platform', 'ximalaya'].includes(
-          r.tab,
-        )
-      ) {
-        activeTab.value = r.tab as LibraryTab;
+    if (r.name !== 'library' || !r.tab) return;
+    if (r.tab === 'local' || r.tab === 'favorites' || r.tab === 'downloads' || r.tab === 'recent') {
+      activeCategory.value = r.tab;
+      specialPanel.value = null;
+    } else if (r.tab.startsWith('platform:')) {
+      const pid = r.tab.slice('platform:'.length) as PlatformId;
+      if (loggedInPlatforms.value.includes(pid)) {
+        activeCategory.value = `platform:${pid}`;
+        specialPanel.value = null;
+      }
+    } else if (r.tab === 'synced') {
+      const first = loggedInPlatforms.value[0];
+      activeCategory.value = first ? `platform:${first}` : 'local';
+      specialPanel.value = null;
+    } else if (r.tab === 'ximalaya') {
+      if (loggedInPlatforms.value.includes('ximalaya')) {
+        activeCategory.value = 'platform:ximalaya';
+        specialPanel.value = 'xm-resume';
+      } else {
+        activeCategory.value = 'local';
       }
     }
   },
   { immediate: true },
 );
 
-watch(activeTab, (tab) => {
-  const r = currentRoute();
-  if (r.name === 'library' && r.tab !== tab) {
-    replaceCurrentRoute({ name: 'library', tab });
-  }
-  if (tab === 'platform') {
-    void loadActivePlatformSub(false);
+watch(loggedInPlatforms, (platforms) => {
+  if (activePlatformId.value && !platforms.includes(activePlatformId.value)) {
+    activeCategory.value = 'local';
+    specialPanel.value = null;
   }
 });
 
-watch(platformSub, () => {
-  if (activeTab.value === 'platform') {
-    void loadActivePlatformSub(false);
+watch(activeCategory, (cat) => {
+  specialPanel.value = null;
+  filterQuery.value = '';
+  const r = currentRoute();
+  if (r.name === 'library' && r.tab !== cat) {
+    replaceCurrentRoute({ name: 'library', tab: cat });
+  }
+  if (cat.startsWith('platform:')) {
+    const pid = cat.slice('platform:'.length) as PlatformId;
+    const bucket = appStore.syncedPlaylists[pid];
+    if (!bucket || (!bucket.syncedAt && !bucket.loading && !bucket.error)) {
+      void syncPlatformPlaylists(pid, { silent: true });
+    }
+    if (pid === 'ximalaya' && !xmSubsState.loaded && !xmSubsState.loading) {
+      void loadXmSubs(false);
+    }
   }
 });
 
 const primaryAccount = computed(() => getPrimaryLoggedInAccount());
-
 const primaryAvatar = computed(() => primaryAccount.value?.avatar?.trim() || '');
 
 watch(primaryAvatar, () => {
   profileAvatarFailed.value = false;
 });
-
-const loggedInPlatforms = computed<PlatformId[]>(() =>
-  getQrLoginPlatforms()
-    .map((p) => p.id)
-    .filter((id) => Boolean(appStore.accounts[id]?.cookie)),
-);
 
 const profileErrorSummary = computed(() => {
   const entries = Object.entries(appStore.accountProfileErrors);
@@ -191,8 +219,10 @@ const coreStats = computed(() => {
   }
 });
 
+const enabledSourcesCount = computed(() => appStore.sources.filter((s) => s.enabled).length);
+
 const profileTitle = computed(() => {
-  if (!primaryAccount.value) return '我的音乐库';
+  if (!primaryAccount.value) return '我的音乐';
   return (
     primaryAccount.value.nickname?.trim() ||
     `${getPlatformLabel(primaryAccount.value.platform)}用户`
@@ -212,22 +242,91 @@ const ximalayaResumeList = computed(() =>
   Object.values(appStore.ximalayaResumes).sort((a, b) => b.updatedAt - a.updatedAt),
 );
 
-const totalSyncedCount = computed(() =>
-  loggedInPlatforms.value.reduce(
-    (sum, p) => sum + (appStore.syncedPlaylists[p]?.items.length ?? 0),
-    0,
-  ),
+const normalizedQuery = computed(() => filterQuery.value.trim().toLowerCase());
+
+const filteredLocalPlaylists = computed(() => {
+  const q = normalizedQuery.value;
+  if (!q) return appStore.localPlaylists;
+  return appStore.localPlaylists.filter((pl) => pl.name.toLowerCase().includes(q));
+});
+
+const showLikedInLocal = computed(() => {
+  const q = normalizedQuery.value;
+  return !q || '我喜欢'.includes(q) || '我喜欢的音乐'.includes(q);
+});
+
+const filteredFavorites = computed(() => {
+  const q = normalizedQuery.value;
+  const list = appStore.favoritePlaylists.filter((fav) => {
+    const isAlbum = Boolean(fav.isXimalayaAlbum || isXimalayaPlatform(fav.platform));
+    return contentKind.value === 'album' ? isAlbum : !isAlbum;
+  });
+  if (!q) return list;
+  return list.filter(
+    (fav) =>
+      fav.title.toLowerCase().includes(q) ||
+      getPlatformLabel(fav.platform).toLowerCase().includes(q),
+  );
+});
+
+const activePlatformBucket = computed(() =>
+  activePlatformId.value ? appStore.syncedPlaylists[activePlatformId.value] : undefined,
 );
 
-const anyPlatformSyncing = computed(() =>
-  loggedInPlatforms.value.some((p) => appStore.syncedPlaylists[p]?.loading),
-);
+const filteredPlatformItems = computed<AccountPlaylist[]>(() => {
+  const pid = activePlatformId.value;
+  if (!pid) return [];
+  const raw = activePlatformBucket.value?.items ?? [];
+  const byKind = raw.filter((item) => {
+    const isAlbumLike =
+      isXimalayaPlatform(item.platform) ||
+      (item.platform === 'bilibili' && item.id.startsWith('season:'));
+    if (contentKind.value === 'album') {
+      return isAlbumLike;
+    }
+    return isXimalayaPlatform(item.platform) ? true : !item.id.startsWith('season:');
+  });
+  const q = normalizedQuery.value;
+  if (!q) return byKind;
+  return byKind.filter((item) => item.title.toLowerCase().includes(q));
+});
+
+const filteredDownloads = computed(() => {
+  const q = normalizedQuery.value;
+  if (!q) return appStore.downloads;
+  return appStore.downloads.filter(
+    (rec) =>
+      rec.track.title.toLowerCase().includes(q) ||
+      (rec.track.artist ?? '').toLowerCase().includes(q) ||
+      getPlatformLabel(rec.track.platform).toLowerCase().includes(q),
+  );
+});
+
+const filteredRecentTracks = computed(() => {
+  const q = normalizedQuery.value;
+  if (!q) return recentTracks.value;
+  return recentTracks.value.filter(
+    (t) =>
+      t.title.toLowerCase().includes(q) ||
+      (t.artist ?? '').toLowerCase().includes(q) ||
+      (t.album ?? '').toLowerCase().includes(q),
+  );
+});
 
 const currentInRecent = computed(() => {
-  if (activeTab.value !== 'recent' || !player.state.current) return false;
+  if (activeCategory.value !== 'recent' || !player.state.current) return false;
   const curKey = trackKey(player.state.current);
-  return recentTracks.value.some((t) => trackKey(t) === curKey);
+  return filteredRecentTracks.value.some((t) => trackKey(t) === curKey);
 });
+
+const showKindSwitch = computed(
+  () => activeCategory.value !== 'downloads' && activeCategory.value !== 'recent' && !specialPanel.value,
+);
+
+function platformTabLabel(pid: PlatformId): string {
+  if (pid === 'bilibili') return '哔哩哔哩 · 收藏';
+  return getPlatformLabel(pid);
+}
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -245,35 +344,25 @@ function kindLabel(kind: AccountPlaylist['kind']): string {
   if (kind === 'liked') return '喜欢';
   if (kind === 'created') return '自建';
   if (kind === 'favorite') return '收藏';
-  return '其他';
+  return '';
+}
+
+function toRemoteRef(pl: AccountPlaylist): RemotePlaylistRef {
+  return {
+    id: pl.id,
+    platform: pl.platform,
+    title: pl.title,
+    cover: pl.cover,
+    trackCount: pl.trackCount,
+    isXimalayaAlbum: isXimalayaPlatform(pl.platform),
+    syncedKind: pl.kind,
+  };
 }
 
 function openSyncedPlaylist(pl: AccountPlaylist): void {
   navigate({
     name: 'remote-playlist',
-    playlist: {
-      id: pl.id,
-      platform: pl.platform,
-      title: pl.title,
-      cover: pl.cover,
-      trackCount: pl.trackCount,
-      isXimalayaAlbum: isXimalayaPlatform(pl.platform),
-      syncedKind: pl.kind,
-    },
-  });
-}
-
-function openRemoteAlbumOrPlaylist(pl: PlaylistResult): void {
-  navigate({
-    name: 'remote-playlist',
-    playlist: {
-      id: pl.id,
-      platform: pl.platform,
-      title: pl.title,
-      cover: pl.cover,
-      trackCount: pl.trackCount,
-      isXimalayaAlbum: isXimalayaPlatform(pl.platform),
-    },
+    playlist: toRemoteRef(pl),
   });
 }
 
@@ -285,6 +374,16 @@ function openCreator(c: Creator): void {
     nameHint: c.name,
     avatarHint: c.avatar,
   });
+}
+
+function openSpecialPanel(panel: SpecialPanel): void {
+  specialPanel.value = specialPanel.value === panel ? null : panel;
+  if (!specialPanel.value) return;
+  if (panel === 'netease-cloud' && !cloudState.loaded) void loadCloudSongs(true);
+  if (panel === 'netease-artists' && !followedArtistsState.loaded) void loadFollowedArtists(false);
+  if (panel === 'bili-watchlater' && !watchLaterState.loaded) void loadWatchLater(false);
+  if (panel === 'xm-liked' && !xmLikedState.loaded) void loadXmLiked(false);
+  if (panel === 'xm-following' && !xmFollowingState.loaded) void loadXmFollowing(false);
 }
 
 async function loadCloudSongs(reset = true): Promise<void> {
@@ -389,29 +488,6 @@ async function loadXmFollowing(force = false): Promise<void> {
   }
 }
 
-async function loadActivePlatformSub(force = false): Promise<void> {
-  switch (platformSub.value) {
-    case 'netease-cloud':
-      if (force || !cloudState.loaded) await loadCloudSongs(true);
-      break;
-    case 'netease-artists':
-      await loadFollowedArtists(force);
-      break;
-    case 'bili-watchlater':
-      await loadWatchLater(force);
-      break;
-    case 'xm-subs':
-      await loadXmSubs(force);
-      break;
-    case 'xm-liked':
-      await loadXmLiked(force);
-      break;
-    case 'xm-following':
-      await loadXmFollowing(force);
-      break;
-  }
-}
-
 function locateInRecent(): void {
   if (!player.state.current) return;
   const k = trackKey(player.state.current);
@@ -432,22 +508,18 @@ function confirmDeletePlaylist(id: string, name: string): void {
 }
 
 onMounted(() => {
-  // 进入资料库时，对尚未同步过的已登录平台触发一次静默同步
   for (const p of loggedInPlatforms.value) {
     const bucket = appStore.syncedPlaylists[p];
     if (!bucket || (!bucket.syncedAt && !bucket.loading && !bucket.error)) {
       void syncPlatformPlaylists(p, { silent: true });
     }
   }
-  if (activeTab.value === 'platform') {
-    void loadActivePlatformSub(false);
-  }
 });
 </script>
 
 <template>
   <div class="library-page">
-    <!-- 顶部个人资料卡片（真实头像 + 手动刷新资料） -->
+    <!-- 顶部个人资料卡片（真实头像 + 手动刷新资料 + 扫码登录；已移除播放统计按钮） -->
     <section class="profile-banner">
       <div class="profile-main">
         <div class="profile-avatar">
@@ -482,10 +554,6 @@ onMounted(() => {
           <Icons name="refresh" :size="15" :class="{ spin: appStore.refreshingProfiles }" />
           {{ appStore.refreshingProfiles ? '刷新中…' : '刷新资料' }}
         </button>
-        <button type="button" class="btn btn-tonal" @click="navigate({ name: 'stats' })">
-          <Icons name="stats" :size="16" />
-          播放统计
-        </button>
         <button type="button" class="btn btn-primary" @click="openAccountQrModal()">
           <Icons name="qr" :size="16" />
           扫码登录
@@ -493,955 +561,983 @@ onMounted(() => {
       </div>
     </section>
 
-    <!-- 四等分快捷入口 -->
+    <!-- 四等分快捷入口：我喜欢 / 听歌统计 / 最近播放 / 音源 -->
     <section class="shortcuts-grid">
       <button type="button" class="shortcut-card card" @click="navigate({ name: 'liked' })">
         <Icons name="heart-filled" :size="22" style="color: #e6496f" />
-        <div class="shortcut-label">我喜欢的音乐</div>
+        <div class="shortcut-label">我喜欢</div>
         <div class="shortcut-count">{{ appStore.likedTracks.length }} 首</div>
       </button>
 
-      <button type="button" class="shortcut-card card" @click="activeTab = 'synced'">
-        <Icons name="cloud" :size="22" style="color: var(--accent)" />
-        <div class="shortcut-label">平台同步歌单</div>
+      <button type="button" class="shortcut-card card" @click="navigate({ name: 'stats' })">
+        <Icons name="stats" :size="22" style="color: var(--accent)" />
+        <div class="shortcut-label">听歌统计</div>
         <div class="shortcut-count">
-          {{ loggedInPlatforms.length }} 平台 · {{ totalSyncedCount }} 个
+          {{ coreStats.totalPlays }} 次 · {{ formatDurationChinese(coreStats.totalSeconds) }}
         </div>
       </button>
 
-      <button type="button" class="shortcut-card card" @click="activeTab = 'recent'">
+      <button type="button" class="shortcut-card card" @click="activeCategory = 'recent'">
         <Icons name="clock" :size="22" style="color: #1888f5" />
         <div class="shortcut-label">最近播放</div>
         <div class="shortcut-count">{{ recentTracks.length }} 首</div>
       </button>
 
-      <button type="button" class="shortcut-card card" @click="activeTab = 'downloads'">
-        <Icons name="download" :size="22" style="color: #259b6b" />
-        <div class="shortcut-label">下载管理</div>
-        <div class="shortcut-count">{{ appStore.downloads.length }} 条记录</div>
+      <button
+        type="button"
+        class="shortcut-card card"
+        @click="navigate({ name: 'settings', section: 'sources' })"
+      >
+        <Icons name="sliders" :size="22" style="color: #259b6b" />
+        <div class="shortcut-label">音源</div>
+        <div class="shortcut-count">
+          已启用 {{ enabledSourcesCount }} / {{ appStore.sources.length }} 个
+        </div>
       </button>
     </section>
 
-    <!-- 分类筛选条 -->
-    <section class="tab-bar">
-      <button
-        type="button"
-        class="chip"
-        :class="{ active: activeTab === 'local' }"
-        @click="activeTab = 'local'"
-      >
-        本地歌单 ({{ appStore.localPlaylists.length }})
-      </button>
-      <button
-        type="button"
-        class="chip"
-        :class="{ active: activeTab === 'synced' }"
-        @click="activeTab = 'synced'"
-      >
-        平台同步 ({{ totalSyncedCount }})
-      </button>
-      <button
-        type="button"
-        class="chip"
-        :class="{ active: activeTab === 'favorites' }"
-        @click="activeTab = 'favorites'"
-      >
-        本地收藏 ({{ appStore.favoritePlaylists.length }})
-      </button>
-      <button
-        type="button"
-        class="chip"
-        :class="{ active: activeTab === 'recent' }"
-        @click="activeTab = 'recent'"
-      >
-        最近播放 ({{ recentTracks.length }})
-      </button>
-      <button
-        type="button"
-        class="chip"
-        :class="{ active: activeTab === 'downloads' }"
-        @click="activeTab = 'downloads'"
-      >
-        下载管理 ({{ appStore.downloads.length }})
-      </button>
-      <button
-        type="button"
-        class="chip"
-        :class="{ active: activeTab === 'platform' }"
-        @click="activeTab = 'platform'"
-      >
-        云盘与关注
-      </button>
-      <button
-        type="button"
-        class="chip"
-        :class="{ active: activeTab === 'ximalaya' }"
-        @click="activeTab = 'ximalaya'"
-      >
-        喜马拉雅续播 ({{ ximalayaResumeList.length }})
-      </button>
-    </section>
+    <!-- 红框区域（参考图二：顶部分类排 + 搜索 + 歌单/专辑切换 + 列表） -->
+    <section class="library-shelf">
+      <!-- 1. 顶部分类排：本地 / 收藏 / 下载 / 各已登录平台 (+ 最近播放激活时显示) -->
+      <div class="cat-strip-wrap">
+        <div class="cat-strip" role="tablist" aria-label="资料库分类">
+          <button
+            type="button"
+            role="tab"
+            class="cat-pill"
+            :class="{ active: activeCategory === 'local' }"
+            :aria-selected="activeCategory === 'local'"
+            @click="activeCategory = 'local'"
+          >
+            <Icons name="folder" :size="15" />
+            <span>本地</span>
+          </button>
 
-    <!-- 1. 本地歌单 -->
-    <section v-if="activeTab === 'local'" class="tab-content">
-      <div class="content-head">
-        <h2>本地歌单</h2>
+          <button
+            type="button"
+            role="tab"
+            class="cat-pill"
+            :class="{ active: activeCategory === 'favorites' }"
+            :aria-selected="activeCategory === 'favorites'"
+            @click="activeCategory = 'favorites'"
+          >
+            <Icons name="heart" :size="15" />
+            <span>收藏</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            class="cat-pill"
+            :class="{ active: activeCategory === 'downloads' }"
+            :aria-selected="activeCategory === 'downloads'"
+            @click="activeCategory = 'downloads'"
+          >
+            <Icons name="download" :size="15" />
+            <span>下载</span>
+          </button>
+
+          <button
+            v-for="pid in loggedInPlatforms"
+            :key="`cat_${pid}`"
+            type="button"
+            role="tab"
+            class="cat-pill"
+            :class="{ active: activeCategory === `platform:${pid}` }"
+            :aria-selected="activeCategory === `platform:${pid}`"
+            @click="activeCategory = `platform:${pid}`"
+          >
+            <span class="cat-platform-dot" :style="{ background: getPlatformColor(pid) }" />
+            <span>{{ platformTabLabel(pid) }}</span>
+          </button>
+
+          <button
+            v-if="activeCategory === 'recent'"
+            type="button"
+            role="tab"
+            class="cat-pill active"
+            aria-selected="true"
+            @click="activeCategory = 'recent'"
+          >
+            <Icons name="clock" :size="15" />
+            <span>最近播放</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 2. 搜索栏 -->
+      <div class="shelf-search">
+        <Icons name="search" :size="16" class="shelf-search-icon" />
+        <input
+          v-model="filterQuery"
+          type="text"
+          class="shelf-search-input"
+          placeholder="搜索"
+          aria-label="在当前分类中搜索"
+        />
         <button
+          v-if="filterQuery"
           type="button"
-          class="btn btn-primary btn-sm"
-          @click="appStore.createPlaylistModalOpen = true"
+          class="btn-icon shelf-search-clear"
+          title="清空搜索"
+          aria-label="清空搜索"
+          @click="filterQuery = ''"
         >
-          <Icons name="plus" :size="15" />
-          新建歌单
+          <Icons name="x" :size="14" />
         </button>
       </div>
 
-      <div class="playlist-cards-grid">
-        <div class="pl-tile card liked-tile" @click="navigate({ name: 'liked' })">
-          <div class="liked-cover">
-            <Icons name="heart-filled" :size="26" />
-          </div>
-          <div class="pl-tile-info">
-            <div class="pl-tile-name">我喜欢的音乐</div>
-            <div class="pl-tile-sub">{{ appStore.likedTracks.length }} 首歌曲</div>
-          </div>
-        </div>
-
-        <div
-          v-for="pl in appStore.localPlaylists"
-          :key="pl.id"
-          class="pl-tile card"
-          @click="navigate({ name: 'playlist', playlistId: pl.id })"
-        >
-          <CoverImage :src="pl.tracks[0]?.cover" :alt="pl.name" :size="56" :radius="10" />
-          <div class="pl-tile-info">
-            <div class="pl-tile-name ellipsis">{{ pl.name }}</div>
-            <div class="pl-tile-sub">{{ pl.tracks.length }} 首歌曲</div>
-          </div>
+      <!-- 3. 歌单 / 专辑 切换 + 右侧操作 -->
+      <div v-if="showKindSwitch" class="kind-bar">
+        <div class="kind-pills" role="tablist" aria-label="内容类型">
           <button
             type="button"
-            class="btn-icon"
-            title="删除歌单"
-            @click.stop="confirmDeletePlaylist(pl.id, pl.name)"
+            role="tab"
+            class="kind-pill"
+            :class="{ active: contentKind === 'playlist' }"
+            :aria-selected="contentKind === 'playlist'"
+            @click="contentKind = 'playlist'"
           >
-            <Icons name="trash" :size="16" />
+            <Icons name="playlist" :size="15" />
+            <span>歌单</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="kind-pill"
+            :class="{ active: contentKind === 'album' }"
+            :aria-selected="contentKind === 'album'"
+            @click="contentKind = 'album'"
+          >
+            <Icons name="disc" :size="15" />
+            <span>专辑</span>
           </button>
         </div>
-      </div>
-    </section>
 
-    <!-- 2. 平台同步歌单（只读实时快照） -->
-    <section v-else-if="activeTab === 'synced'" class="tab-content">
-      <div class="content-head">
-        <div>
-          <h2>平台同步歌单（只读同步）</h2>
-          <p class="section-hint">
-            从各已登录平台实时拉取的自建、喜欢与收藏歌单，与本地收藏独立存储；退出登录自动清除。
-          </p>
-        </div>
-        <div class="head-ops">
+        <div class="kind-actions">
           <button
-            v-if="loggedInPlatforms.length"
+            v-if="activeCategory === 'local'"
+            type="button"
+            class="btn btn-primary btn-sm"
+            @click="appStore.createPlaylistModalOpen = true"
+          >
+            <Icons name="plus" :size="14" />
+            新建歌单
+          </button>
+
+          <button
+            v-else-if="activePlatformId"
             type="button"
             class="btn btn-outline btn-sm"
-            :disabled="anyPlatformSyncing"
-            @click="syncAllLoggedInPlaylists()"
+            :disabled="activePlatformBucket?.loading"
+            @click="syncPlatformPlaylists(activePlatformId)"
           >
-            <Icons name="refresh" :size="14" :class="{ spin: anyPlatformSyncing }" />
-            {{ anyPlatformSyncing ? '同步中…' : '同步全部平台' }}
-          </button>
-          <button type="button" class="btn btn-primary btn-sm" @click="openAccountQrModal()">
-            <Icons name="qr" :size="14" />
-            管理平台登录
+            <Icons name="refresh" :size="13" :class="{ spin: activePlatformBucket?.loading }" />
+            {{ activePlatformBucket?.loading ? '同步中…' : '刷新歌单' }}
           </button>
         </div>
       </div>
 
-      <div v-if="!loggedInPlatforms.length" class="empty-box card-subtle">
-        当前尚未登录任何支持歌单同步的平台（QQ音乐、酷狗、网易云、哔哩哔哩、喜马拉雅），点击上方「管理平台登录」扫码即可同步。
-      </div>
-
-      <div v-else class="synced-platform-groups">
-        <div
-          v-for="pid in loggedInPlatforms"
-          :key="`sync_group_${pid}`"
-          class="card synced-group-card"
-        >
-          <div class="synced-group-head">
-            <div class="synced-group-title">
-              <span class="acc-dot" :style="{ background: getPlatformColor(pid) }" />
-              <strong>{{ getPlatformLabel(pid) }}</strong>
-              <span class="badge">
-                {{ appStore.syncedPlaylists[pid]?.items.length ?? 0 }} 个歌单
-              </span>
+      <!-- ==================== A. 本地 ==================== -->
+      <div v-if="activeCategory === 'local'" class="shelf-body">
+        <div v-if="contentKind === 'playlist'" class="media-list">
+          <div
+            v-if="showLikedInLocal"
+            class="media-row"
+            @click="navigate({ name: 'liked' })"
+          >
+            <div class="liked-row-cover">
+              <Icons name="heart-filled" :size="22" />
             </div>
-            <button
-              type="button"
-              class="btn btn-ghost btn-sm"
-              :disabled="appStore.syncedPlaylists[pid]?.loading"
-              @click="syncPlatformPlaylists(pid)"
-            >
-              <Icons
-                name="refresh"
-                :size="13"
-                :class="{ spin: appStore.syncedPlaylists[pid]?.loading }"
-              />
-              刷新
-            </button>
+            <div class="media-row-meta">
+              <div class="media-row-title">我喜欢</div>
+              <div class="media-row-sub">{{ appStore.likedTracks.length }} 首歌曲</div>
+            </div>
           </div>
 
           <div
-            v-if="appStore.syncedPlaylists[pid]?.error"
+            v-for="pl in filteredLocalPlaylists"
+            :key="pl.id"
+            class="media-row"
+            @click="navigate({ name: 'playlist', playlistId: pl.id })"
+          >
+            <CoverImage :src="pl.tracks[0]?.cover" :alt="pl.name" :size="48" :radius="10" />
+            <div class="media-row-meta">
+              <div class="media-row-title ellipsis">{{ pl.name }}</div>
+              <div class="media-row-sub">{{ pl.tracks.length }} 首歌曲</div>
+            </div>
+            <div class="media-row-ops" @click.stop>
+              <button
+                type="button"
+                class="btn-icon"
+                title="删除歌单"
+                aria-label="删除歌单"
+                @click="confirmDeletePlaylist(pl.id, pl.name)"
+              >
+                <Icons name="trash" :size="15" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            v-if="!showLikedInLocal && !filteredLocalPlaylists.length"
+            class="empty-box card-subtle"
+          >
+            未找到匹配的本地歌单。
+          </div>
+        </div>
+
+        <div v-else class="empty-box card-subtle">
+          暂无本地专辑，可在「收藏」或已登录平台中浏览专辑。
+        </div>
+      </div>
+
+      <!-- ==================== B. 收藏 ==================== -->
+      <div v-else-if="activeCategory === 'favorites'" class="shelf-body">
+        <div v-if="filteredFavorites.length" class="media-list">
+          <div
+            v-for="fav in filteredFavorites"
+            :key="`${fav.platform}_${fav.id}`"
+            class="media-row"
+            @click="navigate({ name: 'remote-playlist', playlist: fav })"
+          >
+            <CoverImage :src="fav.cover" :alt="fav.title" :size="48" :radius="10" />
+            <div class="media-row-meta">
+              <div class="media-row-title ellipsis">{{ fav.title }}</div>
+              <div class="media-row-sub">
+                <span>{{ getPlatformLabel(fav.platform) }}</span>
+                <template v-if="fav.trackCount != null"> · {{ fav.trackCount }} 首歌曲</template>
+              </div>
+            </div>
+            <div class="media-row-ops" @click.stop>
+              <button
+                type="button"
+                class="btn-icon"
+                :class="{ active: isPlaylistPinned(fav.platform, fav.id) }"
+                :title="isPlaylistPinned(fav.platform, fav.id) ? '取消固定到侧栏' : '固定到左侧栏'"
+                :aria-label="isPlaylistPinned(fav.platform, fav.id) ? '取消固定到侧栏' : '固定到左侧栏'"
+                @click="togglePinPlaylist(fav)"
+              >
+                <Icons :name="isPlaylistPinned(fav.platform, fav.id) ? 'pin-filled' : 'pin'" :size="15" />
+              </button>
+              <button
+                type="button"
+                class="btn-icon"
+                title="取消本地收藏"
+                aria-label="取消本地收藏"
+                @click="toggleFavoritePlaylist(fav)"
+              >
+                <Icons name="trash" :size="15" />
+              </button>
+            </div>
+          </div>
+        </div>
+        <div v-else class="empty-box card-subtle">
+          {{
+            filterQuery
+              ? `未找到与「${filterQuery}」匹配的收藏${contentKind === 'album' ? '专辑' : '歌单'}。`
+              : `暂无本地收藏的${contentKind === 'album' ? '专辑' : '歌单'}，可在详情页点击「本地收藏」。`
+          }}
+        </div>
+      </div>
+
+      <!-- ==================== C. 下载（本地和下载） ==================== -->
+      <div v-else-if="activeCategory === 'downloads'" class="shelf-body">
+        <div class="content-head">
+          <div>
+            <h2>本地和下载</h2>
+            <p class="section-hint">
+              支持取消进行中的下载、直接播放本地已下载文件与打开系统下载目录（喜马拉雅节目禁止下载）
+            </p>
+          </div>
+          <div class="head-ops">
+            <button type="button" class="btn btn-outline btn-sm" @click="openDownloadsFolder">
+              <Icons name="folder" :size="15" />
+              打开下载目录
+            </button>
+          </div>
+        </div>
+
+        <div v-if="filteredDownloads.length" class="download-list">
+          <div v-for="rec in filteredDownloads" :key="rec.id" class="dl-row card">
+            <CoverImage :src="rec.track.cover" :alt="rec.track.title" :size="46" :radius="9" />
+            <div class="dl-info">
+              <div class="dl-title ellipsis">{{ rec.track.title }}</div>
+              <div class="dl-sub ellipsis">
+                {{ rec.track.artist }} · {{ getPlatformLabel(rec.track.platform) }}
+              </div>
+              <div
+                v-if="rec.status === 'done' && rec.savedPath"
+                class="dl-path ellipsis"
+                :title="rec.savedPath"
+              >
+                本地文件：{{ rec.savedPath }}
+              </div>
+              <div v-else-if="rec.status === 'error'" class="dl-err">
+                失败原因：{{ rec.error || '未知错误' }}
+              </div>
+              <div v-else-if="rec.status === 'cancelled'" class="dl-cancelled">
+                {{ rec.error || '下载已取消并清理临时文件' }}
+              </div>
+            </div>
+
+            <span
+              class="badge"
+              :class="
+                rec.status === 'done'
+                  ? 'badge-success'
+                  : rec.status === 'error'
+                    ? 'badge-danger'
+                    : rec.status === 'cancelled'
+                      ? 'badge-warning'
+                      : 'badge-accent'
+              "
+            >
+              {{
+                rec.status === 'done'
+                  ? '已完成'
+                  : rec.status === 'error'
+                    ? '下载失败'
+                    : rec.status === 'cancelled'
+                      ? '已取消'
+                      : rec.cancelling
+                        ? '取消中…'
+                        : '下载中…'
+              }}
+            </span>
+
+            <div class="dl-actions">
+              <button
+                v-if="rec.status === 'downloading'"
+                type="button"
+                class="btn btn-danger btn-sm"
+                :disabled="rec.cancelling || !rec.transferId"
+                @click="cancelDownloadTask(rec.id)"
+              >
+                {{ rec.cancelling ? '取消中…' : '取消下载' }}
+              </button>
+
+              <button
+                v-if="rec.status === 'done' && rec.savedPath"
+                type="button"
+                class="btn btn-tonal btn-sm"
+                @click="playDownloadedRecord(rec)"
+              >
+                <Icons name="play" :size="13" />
+                本地播放
+              </button>
+
+              <button
+                v-if="
+                  (rec.status === 'error' || rec.status === 'cancelled') &&
+                  !isXimalayaPlatform(rec.track.platform)
+                "
+                type="button"
+                class="btn btn-outline btn-sm"
+                @click="requestDownloadTrack(rec.track)"
+              >
+                {{ rec.status === 'cancelled' ? '重新下载' : '重试' }}
+              </button>
+
+              <button
+                type="button"
+                class="btn-icon"
+                title="移除记录"
+                :disabled="rec.status === 'downloading'"
+                @click="removeDownloadRecord(rec.id)"
+              >
+                <Icons name="trash" :size="15" />
+              </button>
+            </div>
+          </div>
+        </div>
+        <div v-else class="empty-box card-subtle">
+          {{
+            filterQuery
+              ? `未找到与「${filterQuery}」匹配的下载记录。`
+              : '暂无下载记录。可在搜索结果、歌单列表或底部播放栏点击下载按钮保存歌曲，或点击上方「打开下载目录」查看已存文件。'
+          }}
+        </div>
+      </div>
+
+      <!-- ==================== D. 最近播放 ==================== -->
+      <div v-else-if="activeCategory === 'recent'" ref="recentListEl" class="shelf-body">
+        <div class="content-head">
+          <h2>最近播放</h2>
+          <div class="head-ops">
+            <button
+              v-if="filteredRecentTracks.length"
+              type="button"
+              class="btn btn-tonal btn-sm"
+              @click="playTrackList(filteredRecentTracks, 0)"
+            >
+              <Icons name="play" :size="14" />
+              全部播放
+            </button>
+            <button
+              v-if="appStore.localRecent.length"
+              type="button"
+              class="btn btn-ghost btn-sm"
+              @click="clearLocalRecentTracks"
+            >
+              清空本地记录
+            </button>
+          </div>
+        </div>
+
+        <div v-if="filteredRecentTracks.length" class="track-list-wrap">
+          <div
+            v-for="(track, idx) in filteredRecentTracks"
+            :key="`${trackKey(track)}_${idx}`"
+            :data-track-key="trackKey(track)"
+            class="track-row"
+            :class="{
+              playing: trackKey(player.state.current) === trackKey(track),
+              'locate-flash': flashTrackId === trackKey(track),
+            }"
+            @dblclick="playTrackList(filteredRecentTracks, idx)"
+          >
+            <span class="track-index">{{ idx + 1 }}</span>
+            <CoverImage :src="track.cover" :alt="track.title" :size="42" :radius="8" />
+            <div class="min-w-0" style="cursor: pointer" @click="playTrackList(filteredRecentTracks, idx)">
+              <div class="track-title ellipsis">{{ track.title }}</div>
+              <div class="track-artist ellipsis">{{ track.artist || '未知歌手' }}</div>
+            </div>
+            <div class="track-col-album ellipsis muted">{{ track.album || '—' }}</div>
+            <div class="track-col-platform">
+              <span class="badge">{{ getPlatformLabel(track.platform) }}</span>
+            </div>
+            <div class="muted tabular">{{ formatTime(track.durationSec) }}</div>
+            <div class="track-actions">
+              <button
+                v-if="track.platform === 'bilibili' && /^BV/i.test(track.platformId)"
+                type="button"
+                class="btn-icon"
+                title="查看视频分P"
+                @click="appStore.biliPartsModal = { bvid: track.platformId, title: track.title }"
+              >
+                <Icons name="layers" :size="15" />
+              </button>
+              <button
+                type="button"
+                class="btn-icon"
+                :class="{ active: isTrackLiked(track) }"
+                title="喜欢"
+                @click="toggleLikeTrack(track)"
+              >
+                <Icons :name="isTrackLiked(track) ? 'heart-filled' : 'heart'" :size="15" />
+              </button>
+              <button
+                type="button"
+                class="btn-icon"
+                title="添加到歌单"
+                @click="appStore.addToPlaylistTracks = [track]"
+              >
+                <Icons name="playlist-add" :size="15" />
+              </button>
+              <button
+                type="button"
+                class="btn-icon"
+                title="加入播放队列"
+                @click="enqueueTrack(track)"
+              >
+                <Icons name="queue" :size="15" />
+              </button>
+              <button
+                v-if="!isXimalayaPlatform(track.platform)"
+                type="button"
+                class="btn-icon"
+                title="下载"
+                @click="requestDownloadTrack(track)"
+              >
+                <Icons name="download" :size="15" />
+              </button>
+              <button
+                v-else
+                type="button"
+                class="btn-icon is-restricted"
+                disabled
+                title="喜马拉雅源因版权限制禁止下载"
+                aria-label="喜马拉雅源因版权限制禁止下载"
+              >
+                <Icons name="ban" :size="15" />
+              </button>
+            </div>
+          </div>
+        </div>
+        <div v-else class="empty-box card-subtle">
+          {{ filterQuery ? '未找到匹配的最近播放曲目。' : '暂无最近播放记录，播放任意歌曲后会自动记录在这里。' }}
+        </div>
+      </div>
+
+      <!-- ==================== E. 已登录第三方平台（参考图二） ==================== -->
+      <div v-else-if="activePlatformId" class="shelf-body">
+        <!-- 平台专属子面板返回条 -->
+        <div v-if="specialPanel" class="special-back-bar">
+          <button type="button" class="btn btn-outline btn-sm" @click="specialPanel = null">
+            <Icons name="chevron-left" :size="14" />
+            返回 {{ platformTabLabel(activePlatformId) }}
+          </button>
+          <button
+            v-if="specialPanel === 'netease-cloud'"
+            type="button"
+            class="btn btn-ghost btn-sm"
+            :disabled="cloudState.loading"
+            @click="loadCloudSongs(true)"
+          >
+            <Icons name="refresh" :size="13" :class="{ spin: cloudState.loading }" />
+            刷新云盘
+          </button>
+          <button
+            v-else-if="specialPanel === 'netease-artists'"
+            type="button"
+            class="btn btn-ghost btn-sm"
+            :disabled="followedArtistsState.loading"
+            @click="loadFollowedArtists(true)"
+          >
+            <Icons name="refresh" :size="13" :class="{ spin: followedArtistsState.loading }" />
+            刷新
+          </button>
+          <button
+            v-else-if="specialPanel === 'bili-watchlater'"
+            type="button"
+            class="btn btn-ghost btn-sm"
+            :disabled="watchLaterState.loading"
+            @click="loadWatchLater(true)"
+          >
+            <Icons name="refresh" :size="13" :class="{ spin: watchLaterState.loading }" />
+            刷新
+          </button>
+          <button
+            v-else-if="specialPanel === 'xm-liked'"
+            type="button"
+            class="btn btn-ghost btn-sm"
+            :disabled="xmLikedState.loading"
+            @click="loadXmLiked(true)"
+          >
+            <Icons name="refresh" :size="13" :class="{ spin: xmLikedState.loading }" />
+            刷新
+          </button>
+          <button
+            v-else-if="specialPanel === 'xm-following'"
+            type="button"
+            class="btn btn-ghost btn-sm"
+            :disabled="xmFollowingState.loading"
+            @click="loadXmFollowing(true)"
+          >
+            <Icons name="refresh" :size="13" :class="{ spin: xmFollowingState.loading }" />
+            刷新
+          </button>
+          <button
+            v-else-if="specialPanel === 'xm-resume' && ximalayaResumeList.length"
+            type="button"
+            class="btn btn-ghost btn-sm"
+            @click="clearXimalayaResumes"
+          >
+            清空续播记录
+          </button>
+        </div>
+
+        <!-- E-1: 网易云云盘子视图 -->
+        <template v-if="specialPanel === 'netease-cloud'">
+          <div v-if="cloudState.loading && !cloudState.tracks.length" class="empty-box card-subtle">
+            <Icons name="loader" :size="18" class="spin" /> 正在加载网易云云盘…
+          </div>
+          <div v-else-if="cloudState.error" class="sync-err-banner" role="alert">
+            <span>{{ cloudState.error }}</span>
+            <button type="button" class="btn btn-outline btn-sm" @click="loadCloudSongs(true)">重试</button>
+          </div>
+          <template v-else>
+            <div class="cloud-meta-row">
+              <span class="badge">共 {{ cloudState.total }} 首云盘曲目</span>
+              <span v-if="cloudState.maxBytes > 0" class="badge tabular">
+                空间 {{ formatBytes(cloudState.usedBytes) }} / {{ formatBytes(cloudState.maxBytes) }}
+              </span>
+              <button
+                v-if="cloudState.tracks.length"
+                type="button"
+                class="btn btn-tonal btn-sm"
+                @click="playTrackList(cloudState.tracks, 0)"
+              >
+                <Icons name="play" :size="13" />
+                播放全部
+              </button>
+            </div>
+            <div v-if="cloudState.tracks.length" class="track-list-wrap">
+              <div
+                v-for="(track, idx) in cloudState.tracks"
+                :key="`cloud_${trackKey(track)}_${idx}`"
+                class="track-row"
+                :class="{ playing: trackKey(player.state.current) === trackKey(track) }"
+                @dblclick="playTrackList(cloudState.tracks, idx)"
+              >
+                <span class="track-index">{{ idx + 1 }}</span>
+                <CoverImage :src="track.cover" :alt="track.title" :size="40" :radius="7" />
+                <div class="min-w-0" style="cursor: pointer" @click="playTrackList(cloudState.tracks, idx)">
+                  <div class="track-title ellipsis">{{ track.title }}</div>
+                  <div class="track-artist ellipsis">{{ track.artist || '未知歌手' }}</div>
+                </div>
+                <div class="track-col-album ellipsis muted">{{ track.album || '—' }}</div>
+                <div class="track-col-platform"><span class="badge">云盘</span></div>
+                <div class="muted tabular">{{ formatTime(track.durationSec) }}</div>
+                <div class="track-actions">
+                  <button type="button" class="btn-icon" title="加入队列" @click="enqueueTrack(track)">
+                    <Icons name="queue" :size="15" />
+                  </button>
+                  <button type="button" class="btn-icon" title="下载" @click="requestDownloadTrack(track)">
+                    <Icons name="download" :size="15" />
+                  </button>
+                </div>
+              </div>
+              <div v-if="cloudState.nextOffset != null" class="load-more-center">
+                <button
+                  type="button"
+                  class="btn btn-outline btn-sm"
+                  :disabled="cloudState.loadingMore"
+                  @click="loadCloudSongs(false)"
+                >
+                  {{ cloudState.loadingMore ? '加载中…' : '加载更多云盘歌曲' }}
+                </button>
+              </div>
+            </div>
+            <div v-else class="empty-box card-subtle">云盘中暂无曲目。</div>
+          </template>
+        </template>
+
+        <!-- E-2: 网易云关注歌手子视图 -->
+        <template v-else-if="specialPanel === 'netease-artists'">
+          <div v-if="followedArtistsState.loading" class="empty-box card-subtle">
+            <Icons name="loader" :size="18" class="spin" /> 正在加载关注歌手…
+          </div>
+          <div v-else-if="followedArtistsState.error" class="sync-err-banner" role="alert">
+            <span>{{ followedArtistsState.error }}</span>
+            <button type="button" class="btn btn-outline btn-sm" @click="loadFollowedArtists(true)">重试</button>
+          </div>
+          <div v-else-if="followedArtistsState.items.length" class="media-list">
+            <div
+              v-for="c in followedArtistsState.items"
+              :key="`na_${c.id}`"
+              class="media-row"
+              @click="openCreator(c)"
+            >
+              <CoverImage :src="c.avatar" :alt="c.name" :size="48" :radius="24" />
+              <div class="media-row-meta">
+                <div class="media-row-title ellipsis">{{ c.name }}</div>
+                <div class="media-row-sub ellipsis">{{ c.description || '网易云歌手' }}</div>
+              </div>
+            </div>
+          </div>
+          <div v-else class="empty-box card-subtle">暂无关注的网易云歌手。</div>
+        </template>
+
+        <!-- E-3: B站稍后再看子视图 -->
+        <template v-else-if="specialPanel === 'bili-watchlater'">
+          <div v-if="watchLaterState.loading" class="empty-box card-subtle">
+            <Icons name="loader" :size="18" class="spin" /> 正在加载 B 站稍后再看…
+          </div>
+          <div v-else-if="watchLaterState.error" class="sync-err-banner" role="alert">
+            <span>{{ watchLaterState.error }}</span>
+            <button type="button" class="btn btn-outline btn-sm" @click="loadWatchLater(true)">重试</button>
+          </div>
+          <template v-else-if="watchLaterState.items.length">
+            <div class="cloud-meta-row">
+              <span class="badge">{{ watchLaterState.items.length }} 条视频</span>
+              <button
+                type="button"
+                class="btn btn-tonal btn-sm"
+                @click="playTrackList(watchLaterState.items, 0)"
+              >
+                <Icons name="play" :size="13" />
+                播放全部
+              </button>
+            </div>
+            <div class="track-list-wrap">
+              <div
+                v-for="(track, idx) in watchLaterState.items"
+                :key="`wl_${trackKey(track)}_${idx}`"
+                class="track-row"
+                :class="{ playing: trackKey(player.state.current) === trackKey(track) }"
+                @dblclick="playTrackList(watchLaterState.items, idx)"
+              >
+                <span class="track-index">{{ idx + 1 }}</span>
+                <CoverImage :src="track.cover" :alt="track.title" :size="40" :radius="7" />
+                <div class="min-w-0" style="cursor: pointer" @click="playTrackList(watchLaterState.items, idx)">
+                  <div class="track-title ellipsis">{{ track.title }}</div>
+                  <div class="track-artist ellipsis">{{ track.artist || 'B站UP主' }}</div>
+                </div>
+                <div class="track-col-album ellipsis muted">—</div>
+                <div class="track-col-platform"><span class="badge">哔哩哔哩</span></div>
+                <div class="muted tabular">{{ formatTime(track.durationSec) }}</div>
+                <div class="track-actions">
+                  <button
+                    v-if="/^BV/i.test(track.platformId)"
+                    type="button"
+                    class="btn-icon"
+                    title="查看分P"
+                    @click="appStore.biliPartsModal = { bvid: track.platformId, title: track.title }"
+                  >
+                    <Icons name="layers" :size="15" />
+                  </button>
+                  <button type="button" class="btn-icon" title="加入队列" @click="enqueueTrack(track)">
+                    <Icons name="queue" :size="15" />
+                  </button>
+                  <button type="button" class="btn-icon" title="下载" @click="requestDownloadTrack(track)">
+                    <Icons name="download" :size="15" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </template>
+          <div v-else class="empty-box card-subtle">B 站稍后再看列表为空。</div>
+        </template>
+
+        <!-- E-4: 喜马拉雅喜欢的声音 / 关注主播 / 断点续播 -->
+        <template v-else-if="specialPanel === 'xm-liked'">
+          <div v-if="xmLikedState.loading" class="empty-box card-subtle">
+            <Icons name="loader" :size="18" class="spin" /> 正在加载喜马拉雅喜欢的声音…
+          </div>
+          <div v-else-if="xmLikedState.error" class="sync-err-banner" role="alert">
+            <span>{{ xmLikedState.error }}</span>
+            <button type="button" class="btn btn-outline btn-sm" @click="loadXmLiked(true)">重试</button>
+          </div>
+          <template v-else-if="xmLikedState.items.length">
+            <div class="cloud-meta-row">
+              <span class="badge">{{ xmLikedState.items.length }} 条声音</span>
+              <button
+                type="button"
+                class="btn btn-tonal btn-sm"
+                @click="playTrackList(xmLikedState.items, 0)"
+              >
+                <Icons name="play" :size="13" />
+                播放全部
+              </button>
+            </div>
+            <div class="track-list-wrap">
+              <div
+                v-for="(track, idx) in xmLikedState.items"
+                :key="`xmlike_${trackKey(track)}_${idx}`"
+                class="track-row"
+                :class="{ playing: trackKey(player.state.current) === trackKey(track) }"
+                @dblclick="playTrackList(xmLikedState.items, idx)"
+              >
+                <span class="track-index">{{ idx + 1 }}</span>
+                <CoverImage :src="track.cover" :alt="track.title" :size="40" :radius="7" />
+                <div class="min-w-0" style="cursor: pointer" @click="playTrackList(xmLikedState.items, idx)">
+                  <div class="track-title ellipsis">{{ track.title }}</div>
+                  <div class="track-artist ellipsis">{{ track.artist || '喜马拉雅主播' }}</div>
+                </div>
+                <div class="track-col-album ellipsis muted">{{ track.album || '—' }}</div>
+                <div class="track-col-platform"><span class="badge">喜马拉雅</span></div>
+                <div class="muted tabular">{{ formatTime(track.durationSec) }}</div>
+                <div class="track-actions">
+                  <button type="button" class="btn-icon" title="加入队列" @click="enqueueTrack(track)">
+                    <Icons name="queue" :size="15" />
+                  </button>
+                  <button type="button" class="btn-icon is-restricted" disabled title="喜马拉雅源禁止下载">
+                    <Icons name="ban" :size="15" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </template>
+          <div v-else class="empty-box card-subtle">暂无喜马拉雅喜欢的声音。</div>
+        </template>
+
+        <template v-else-if="specialPanel === 'xm-following'">
+          <div v-if="xmFollowingState.loading" class="empty-box card-subtle">
+            <Icons name="loader" :size="18" class="spin" /> 正在加载关注的主播…
+          </div>
+          <div v-else-if="xmFollowingState.error" class="sync-err-banner" role="alert">
+            <span>{{ xmFollowingState.error }}</span>
+            <button type="button" class="btn btn-outline btn-sm" @click="loadXmFollowing(true)">重试</button>
+          </div>
+          <div v-else-if="xmFollowingState.items.length" class="media-list">
+            <div
+              v-for="c in xmFollowingState.items"
+              :key="`xmf_${c.id}`"
+              class="media-row"
+              @click="openCreator(c)"
+            >
+              <CoverImage :src="c.avatar" :alt="c.name" :size="48" :radius="24" />
+              <div class="media-row-meta">
+                <div class="media-row-title ellipsis">{{ c.name }}</div>
+                <div class="media-row-sub ellipsis">{{ c.description || '喜马拉雅主播' }}</div>
+              </div>
+            </div>
+          </div>
+          <div v-else class="empty-box card-subtle">暂无关注的喜马拉雅主播。</div>
+        </template>
+
+        <template v-else-if="specialPanel === 'xm-resume'">
+          <div v-if="ximalayaResumeList.length" class="download-list">
+            <div
+              v-for="item in ximalayaResumeList"
+              :key="item.trackId"
+              class="dl-row card"
+              style="cursor: pointer"
+              @click="playTrackList([item.track], 0)"
+            >
+              <CoverImage :src="item.cover" :alt="item.title" :size="46" :radius="9" />
+              <div class="dl-info">
+                <div class="dl-title ellipsis">{{ item.title }}</div>
+                <div class="dl-sub ellipsis">{{ item.artist || '喜马拉雅主播' }}</div>
+              </div>
+              <span class="badge badge-accent">
+                已收听 {{ formatTime(item.positionSec) }}
+                <template v-if="item.durationSec"> / {{ formatTime(item.durationSec) }}</template>
+              </span>
+              <button type="button" class="btn btn-tonal btn-sm">继续收听</button>
+            </div>
+          </div>
+          <div v-else class="empty-box card-subtle">暂无喜马拉雅断点续播记录。</div>
+        </template>
+
+        <!-- E-Main: 平台同步歌单 / 专辑主列表（严格参考图二列表风格） -->
+        <template v-else>
+          <div
+            v-if="activePlatformBucket?.error"
             class="sync-err-banner"
             role="alert"
           >
-            <span>同步失败：{{ appStore.syncedPlaylists[pid]?.error }}</span>
+            <span>{{ getPlatformLabel(activePlatformId) }}同步失败：{{ activePlatformBucket.error }}</span>
             <button
               type="button"
               class="btn btn-outline btn-sm"
-              @click="syncPlatformPlaylists(pid)"
+              @click="syncPlatformPlaylists(activePlatformId)"
             >
               重试
             </button>
           </div>
 
           <div
-            v-if="
-              appStore.syncedPlaylists[pid]?.loading &&
-              !(appStore.syncedPlaylists[pid]?.items.length)
-            "
+            v-if="activePlatformBucket?.loading && !(activePlatformBucket?.items.length)"
             class="sync-loading"
           >
-            <Icons name="loader" :size="15" class="spin" />
-            <span>正在拉取 {{ getPlatformLabel(pid) }} 歌单…</span>
+            <Icons name="loader" :size="16" class="spin" />
+            <span>正在同步 {{ getPlatformLabel(activePlatformId) }} 歌单…</span>
           </div>
 
-          <div
-            v-else-if="appStore.syncedPlaylists[pid]?.items.length"
-            class="playlist-cards-grid"
-          >
+          <div v-else class="media-list">
+            <!-- 平台专属快捷入口行（参考图二：网易云首行云盘） -->
+            <template v-if="activePlatformId === 'netease' && contentKind === 'playlist' && !normalizedQuery">
+              <div class="media-row" @click="openSpecialPanel('netease-cloud')">
+                <div class="special-row-cover is-cloud">
+                  <Icons name="cloud" :size="22" />
+                </div>
+                <div class="media-row-meta">
+                  <div class="media-row-title">云盘</div>
+                  <div class="media-row-sub">收听上传到网易云的音乐</div>
+                </div>
+                <Icons name="chevron-right" :size="16" class="row-chevron" />
+              </div>
+              <div class="media-row" @click="openSpecialPanel('netease-artists')">
+                <div class="special-row-cover">
+                  <Icons name="user" :size="20" />
+                </div>
+                <div class="media-row-meta">
+                  <div class="media-row-title">关注歌手</div>
+                  <div class="media-row-sub">查看已关注的网易云音乐人</div>
+                </div>
+                <Icons name="chevron-right" :size="16" class="row-chevron" />
+              </div>
+            </template>
+
+            <template v-else-if="activePlatformId === 'bilibili' && contentKind === 'playlist' && !normalizedQuery">
+              <div class="media-row" @click="openSpecialPanel('bili-watchlater')">
+                <div class="special-row-cover">
+                  <Icons name="clock" :size="20" />
+                </div>
+                <div class="media-row-meta">
+                  <div class="media-row-title">稍后再看</div>
+                  <div class="media-row-sub">收听已加入 B 站稍后再看的视频</div>
+                </div>
+                <Icons name="chevron-right" :size="16" class="row-chevron" />
+              </div>
+            </template>
+
+            <template v-else-if="activePlatformId === 'ximalaya' && !normalizedQuery">
+              <div class="media-row" @click="openSpecialPanel('xm-resume')">
+                <div class="special-row-cover">
+                  <Icons name="clock" :size="20" />
+                </div>
+                <div class="media-row-meta">
+                  <div class="media-row-title">断点续播</div>
+                  <div class="media-row-sub">{{ ximalayaResumeList.length }} 条续播记录</div>
+                </div>
+                <Icons name="chevron-right" :size="16" class="row-chevron" />
+              </div>
+              <div class="media-row" @click="openSpecialPanel('xm-liked')">
+                <div class="special-row-cover">
+                  <Icons name="heart" :size="20" />
+                </div>
+                <div class="media-row-meta">
+                  <div class="media-row-title">喜欢的声音</div>
+                  <div class="media-row-sub">查看喜马拉雅收藏的单集声音</div>
+                </div>
+                <Icons name="chevron-right" :size="16" class="row-chevron" />
+              </div>
+              <div class="media-row" @click="openSpecialPanel('xm-following')">
+                <div class="special-row-cover">
+                  <Icons name="user" :size="20" />
+                </div>
+                <div class="media-row-meta">
+                  <div class="media-row-title">关注主播</div>
+                  <div class="media-row-sub">浏览已关注的喜马拉雅主播</div>
+                </div>
+                <Icons name="chevron-right" :size="16" class="row-chevron" />
+              </div>
+            </template>
+
+            <!-- 平台歌单/专辑条目（封面 / 名称 / 歌曲数，点击打开播放，支持固定到侧栏） -->
             <div
-              v-for="pl in appStore.syncedPlaylists[pid].items"
+              v-for="pl in filteredPlatformItems"
               :key="`sp_${pl.platform}_${pl.id}`"
-              class="pl-tile card-subtle"
+              class="media-row"
               @click="openSyncedPlaylist(pl)"
             >
-              <CoverImage :src="pl.cover" :alt="pl.title" :size="52" :radius="8" />
-              <div class="pl-tile-info">
-                <div class="pl-tile-name ellipsis">{{ pl.title }}</div>
-                <div class="pl-tile-sub">
-                  <span class="badge" :class="pl.kind === 'liked' ? 'badge-danger' : ''">
+              <CoverImage :src="pl.cover" :alt="pl.title" :size="48" :radius="10" />
+              <div class="media-row-meta">
+                <div class="media-row-title-line">
+                  <span class="media-row-title ellipsis">{{ pl.title }}</span>
+                  <span
+                    v-if="kindLabel(pl.kind)"
+                    class="badge row-kind-badge"
+                    :class="pl.kind === 'liked' ? 'badge-danger' : ''"
+                  >
                     {{ kindLabel(pl.kind) }}
                   </span>
-                  <template v-if="pl.trackCount != null"> · {{ pl.trackCount }} 首</template>
+                </div>
+                <div class="media-row-sub">
+                  <template v-if="pl.trackCount != null">{{ pl.trackCount }} 首歌曲</template>
+                  <template v-else>{{ getPlatformLabel(pl.platform) }}</template>
                 </div>
               </div>
-            </div>
-          </div>
-
-          <div
-            v-else-if="!appStore.syncedPlaylists[pid]?.error"
-            class="empty-mini"
-          >
-            该账号暂无返回的同步歌单。
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 3. 本地收藏歌单 -->
-    <section v-else-if="activeTab === 'favorites'" class="tab-content">
-      <div class="content-head">
-        <div>
-          <h2>本地收藏歌单与专辑</h2>
-          <p class="section-hint">
-            仅保存在本设备的快捷收藏书签，不会修改第三方平台的远端收藏状态。
-          </p>
-        </div>
-      </div>
-      <div v-if="appStore.favoritePlaylists.length" class="playlist-cards-grid">
-        <div
-          v-for="fav in appStore.favoritePlaylists"
-          :key="`${fav.platform}_${fav.id}`"
-          class="pl-tile card"
-          @click="navigate({ name: 'remote-playlist', playlist: fav })"
-        >
-          <CoverImage :src="fav.cover" :alt="fav.title" :size="56" :radius="10" />
-          <div class="pl-tile-info">
-            <div class="pl-tile-name ellipsis">{{ fav.title }}</div>
-            <div class="pl-tile-sub">
-              {{ getPlatformLabel(fav.platform) }}
-              <template v-if="fav.trackCount"> · {{ fav.trackCount }} 首</template>
-            </div>
-          </div>
-          <button
-            type="button"
-            class="btn-icon"
-            title="取消本地收藏"
-            @click.stop="toggleFavoritePlaylist(fav)"
-          >
-            <Icons name="trash" :size="15" />
-          </button>
-        </div>
-      </div>
-      <div v-else class="empty-box card-subtle">
-        暂无本地收藏的在线歌单或喜马拉雅专辑，可在歌单详情页点击「本地收藏」。
-      </div>
-    </section>
-
-    <!-- 4. 最近播放 -->
-    <section v-else-if="activeTab === 'recent'" ref="recentListEl" class="tab-content">
-      <div class="content-head">
-        <h2>最近播放</h2>
-        <div class="head-ops">
-          <button
-            v-if="recentTracks.length"
-            type="button"
-            class="btn btn-tonal btn-sm"
-            @click="playTrackList(recentTracks, 0)"
-          >
-            <Icons name="play" :size="14" />
-            全部播放
-          </button>
-          <button
-            v-if="appStore.localRecent.length"
-            type="button"
-            class="btn btn-ghost btn-sm"
-            @click="clearLocalRecentTracks"
-          >
-            清空本地记录
-          </button>
-        </div>
-      </div>
-
-      <div v-if="recentTracks.length" class="track-list-wrap">
-        <div
-          v-for="(track, idx) in recentTracks"
-          :key="`${trackKey(track)}_${idx}`"
-          :data-track-key="trackKey(track)"
-          class="track-row"
-          :class="{
-            playing: trackKey(player.state.current) === trackKey(track),
-            'locate-flash': flashTrackId === trackKey(track),
-          }"
-          @dblclick="playTrackList(recentTracks, idx)"
-        >
-          <span class="track-index">{{ idx + 1 }}</span>
-          <CoverImage :src="track.cover" :alt="track.title" :size="42" :radius="8" />
-          <div class="min-w-0" style="cursor: pointer" @click="playTrackList(recentTracks, idx)">
-            <div class="track-title ellipsis">{{ track.title }}</div>
-            <div class="track-artist ellipsis">{{ track.artist || '未知歌手' }}</div>
-          </div>
-          <div class="track-col-album ellipsis muted">{{ track.album || '—' }}</div>
-          <div class="track-col-platform">
-            <span class="badge">{{ getPlatformLabel(track.platform) }}</span>
-          </div>
-          <div class="muted tabular">{{ formatTime(track.durationSec) }}</div>
-          <div class="track-actions">
-            <button
-              v-if="track.platform === 'bilibili' && /^BV/i.test(track.platformId)"
-              type="button"
-              class="btn-icon"
-              title="查看视频分P"
-              @click="appStore.biliPartsModal = { bvid: track.platformId, title: track.title }"
-            >
-              <Icons name="layers" :size="15" />
-            </button>
-            <button
-              type="button"
-              class="btn-icon"
-              :class="{ active: isTrackLiked(track) }"
-              title="喜欢"
-              @click="toggleLikeTrack(track)"
-            >
-              <Icons :name="isTrackLiked(track) ? 'heart-filled' : 'heart'" :size="15" />
-            </button>
-            <button
-              type="button"
-              class="btn-icon"
-              title="添加到歌单"
-              @click="appStore.addToPlaylistTracks = [track]"
-            >
-              <Icons name="playlist-add" :size="15" />
-            </button>
-            <button
-              type="button"
-              class="btn-icon"
-              title="加入播放队列"
-              @click="enqueueTrack(track)"
-            >
-              <Icons name="queue" :size="15" />
-            </button>
-            <button
-              v-if="!isXimalayaPlatform(track.platform)"
-              type="button"
-              class="btn-icon"
-              title="下载"
-              @click="requestDownloadTrack(track)"
-            >
-              <Icons name="download" :size="15" />
-            </button>
-            <button
-              v-else
-              type="button"
-              class="btn-icon is-restricted"
-              disabled
-              title="喜马拉雅源因版权限制禁止下载"
-              aria-label="喜马拉雅源因版权限制禁止下载"
-            >
-              <Icons name="ban" :size="15" />
-            </button>
-          </div>
-        </div>
-      </div>
-      <div v-else class="empty-box card-subtle">
-        暂无最近播放记录，播放任意歌曲后会自动记录在这里。
-      </div>
-    </section>
-
-    <!-- 5. 下载管理（取消下载 / 本地播放 / 打开下载目录） -->
-    <section v-else-if="activeTab === 'downloads'" class="tab-content">
-      <div class="content-head">
-        <div>
-          <h2>下载管理</h2>
-          <p class="section-hint">
-            支持取消进行中的下载、直接播放本地已下载文件与打开系统下载目录（喜马拉雅节目禁止下载）
-          </p>
-        </div>
-        <div class="head-ops">
-          <button type="button" class="btn btn-outline btn-sm" @click="openDownloadsFolder">
-            <Icons name="folder" :size="15" />
-            打开下载目录
-          </button>
-        </div>
-      </div>
-
-      <div v-if="appStore.downloads.length" class="download-list">
-        <div v-for="rec in appStore.downloads" :key="rec.id" class="dl-row card">
-          <CoverImage :src="rec.track.cover" :alt="rec.track.title" :size="46" :radius="9" />
-          <div class="dl-info">
-            <div class="dl-title ellipsis">{{ rec.track.title }}</div>
-            <div class="dl-sub ellipsis">
-              {{ rec.track.artist }} · {{ getPlatformLabel(rec.track.platform) }}
-            </div>
-            <div v-if="rec.status === 'done' && rec.savedPath" class="dl-path ellipsis" :title="rec.savedPath">
-              本地文件：{{ rec.savedPath }}
-            </div>
-            <div v-else-if="rec.status === 'error'" class="dl-err">
-              失败原因：{{ rec.error || '未知错误' }}
-            </div>
-            <div v-else-if="rec.status === 'cancelled'" class="dl-cancelled">
-              {{ rec.error || '下载已取消并清理临时文件' }}
-            </div>
-          </div>
-
-          <span
-            class="badge"
-            :class="
-              rec.status === 'done'
-                ? 'badge-success'
-                : rec.status === 'error'
-                  ? 'badge-danger'
-                  : rec.status === 'cancelled'
-                    ? 'badge-warning'
-                    : 'badge-accent'
-            "
-          >
-            {{
-              rec.status === 'done'
-                ? '已完成'
-                : rec.status === 'error'
-                  ? '下载失败'
-                  : rec.status === 'cancelled'
-                    ? '已取消'
-                    : rec.cancelling
-                      ? '取消中…'
-                      : '下载中…'
-            }}
-          </span>
-
-          <div class="dl-actions">
-            <button
-              v-if="rec.status === 'downloading'"
-              type="button"
-              class="btn btn-danger btn-sm"
-              :disabled="rec.cancelling || !rec.transferId"
-              @click="cancelDownloadTask(rec.id)"
-            >
-              {{ rec.cancelling ? '取消中…' : '取消下载' }}
-            </button>
-
-            <button
-              v-if="rec.status === 'done' && rec.savedPath"
-              type="button"
-              class="btn btn-tonal btn-sm"
-              @click="playDownloadedRecord(rec)"
-            >
-              <Icons name="play" :size="13" />
-              本地播放
-            </button>
-
-            <button
-              v-if="
-                (rec.status === 'error' || rec.status === 'cancelled') &&
-                !isXimalayaPlatform(rec.track.platform)
-              "
-              type="button"
-              class="btn btn-outline btn-sm"
-              @click="requestDownloadTrack(rec.track)"
-            >
-              {{ rec.status === 'cancelled' ? '重新下载' : '重试' }}
-            </button>
-
-            <button
-              type="button"
-              class="btn-icon"
-              title="移除记录"
-              :disabled="rec.status === 'downloading'"
-              @click="removeDownloadRecord(rec.id)"
-            >
-              <Icons name="trash" :size="15" />
-            </button>
-          </div>
-        </div>
-      </div>
-      <div v-else class="empty-box card-subtle">
-        暂无下载记录。可在搜索结果、歌单列表或底部播放栏点击下载按钮保存歌曲，或点击上方「打开下载目录」查看已存文件。
-      </div>
-    </section>
-
-    <!-- 6. 平台专属（网易云云盘 / 关注歌手 / B站稍后再看 / 喜马拉雅订阅与喜欢与关注） -->
-    <section v-else-if="activeTab === 'platform'" class="tab-content">
-      <div class="content-head">
-        <h2>平台云盘、稍后再看与关注</h2>
-        <button
-          type="button"
-          class="btn btn-outline btn-sm"
-          @click="loadActivePlatformSub(true)"
-        >
-          <Icons name="refresh" :size="14" />
-          刷新当前项
-        </button>
-      </div>
-
-      <div class="sub-chip-bar">
-        <button
-          type="button"
-          class="chip"
-          :class="{ active: platformSub === 'netease-cloud' }"
-          @click="platformSub = 'netease-cloud'"
-        >
-          网易云音乐云盘
-        </button>
-        <button
-          type="button"
-          class="chip"
-          :class="{ active: platformSub === 'netease-artists' }"
-          @click="platformSub = 'netease-artists'"
-        >
-          网易云关注歌手
-        </button>
-        <button
-          type="button"
-          class="chip"
-          :class="{ active: platformSub === 'bili-watchlater' }"
-          @click="platformSub = 'bili-watchlater'"
-        >
-          B 站稍后再看
-        </button>
-        <button
-          type="button"
-          class="chip"
-          :class="{ active: platformSub === 'xm-subs' }"
-          @click="platformSub = 'xm-subs'"
-        >
-          喜马拉雅订阅专辑
-        </button>
-        <button
-          type="button"
-          class="chip"
-          :class="{ active: platformSub === 'xm-liked' }"
-          @click="platformSub = 'xm-liked'"
-        >
-          喜马拉雅喜欢的声音
-        </button>
-        <button
-          type="button"
-          class="chip"
-          :class="{ active: platformSub === 'xm-following' }"
-          @click="platformSub = 'xm-following'"
-        >
-          喜马拉雅关注主播
-        </button>
-      </div>
-
-      <!-- 6.1 网易云云盘 -->
-      <template v-if="platformSub === 'netease-cloud'">
-        <div v-if="!appStore.accounts.netease?.cookie" class="empty-box card-subtle">
-          <p>请先登录网易云音乐账号后查看音乐云盘。</p>
-          <button
-            type="button"
-            class="btn btn-primary btn-sm"
-            style="margin-top: 10px"
-            @click="openAccountQrModal('netease')"
-          >
-            登录网易云
-          </button>
-        </div>
-        <div v-else-if="cloudState.loading && !cloudState.tracks.length" class="empty-box card-subtle">
-          <Icons name="loader" :size="18" class="spin" /> 正在加载网易云云盘…
-        </div>
-        <div v-else-if="cloudState.error" class="sync-err-banner" role="alert">
-          <span>{{ cloudState.error }}</span>
-          <button type="button" class="btn btn-outline btn-sm" @click="loadCloudSongs(true)">重试</button>
-        </div>
-        <template v-else>
-          <div class="cloud-meta-row">
-            <span class="badge">共 {{ cloudState.total }} 首云盘曲目</span>
-            <span v-if="cloudState.maxBytes > 0" class="badge tabular">
-              空间 {{ formatBytes(cloudState.usedBytes) }} / {{ formatBytes(cloudState.maxBytes) }}
-            </span>
-            <button
-              v-if="cloudState.tracks.length"
-              type="button"
-              class="btn btn-tonal btn-sm"
-              @click="playTrackList(cloudState.tracks, 0)"
-            >
-              <Icons name="play" :size="13" />
-              播放全部
-            </button>
-          </div>
-          <div v-if="cloudState.tracks.length" class="track-list-wrap">
-            <div
-              v-for="(track, idx) in cloudState.tracks"
-              :key="`cloud_${trackKey(track)}_${idx}`"
-              class="track-row"
-              :class="{ playing: trackKey(player.state.current) === trackKey(track) }"
-              @dblclick="playTrackList(cloudState.tracks, idx)"
-            >
-              <span class="track-index">{{ idx + 1 }}</span>
-              <CoverImage :src="track.cover" :alt="track.title" :size="40" :radius="7" />
-              <div class="min-w-0" style="cursor: pointer" @click="playTrackList(cloudState.tracks, idx)">
-                <div class="track-title ellipsis">{{ track.title }}</div>
-                <div class="track-artist ellipsis">{{ track.artist || '未知歌手' }}</div>
-              </div>
-              <div class="track-col-album ellipsis muted">{{ track.album || '—' }}</div>
-              <div class="track-col-platform"><span class="badge">云盘</span></div>
-              <div class="muted tabular">{{ formatTime(track.durationSec) }}</div>
-              <div class="track-actions">
-                <button type="button" class="btn-icon" title="加入队列" @click="enqueueTrack(track)">
-                  <Icons name="queue" :size="15" />
-                </button>
-                <button type="button" class="btn-icon" title="下载" @click="requestDownloadTrack(track)">
-                  <Icons name="download" :size="15" />
-                </button>
-              </div>
-            </div>
-            <div v-if="cloudState.nextOffset != null" class="load-more-center">
-              <button
-                type="button"
-                class="btn btn-outline btn-sm"
-                :disabled="cloudState.loadingMore"
-                @click="loadCloudSongs(false)"
-              >
-                {{ cloudState.loadingMore ? '加载中…' : '加载更多云盘歌曲' }}
-              </button>
-            </div>
-          </div>
-          <div v-else class="empty-box card-subtle">云盘中暂无曲目。</div>
-        </template>
-      </template>
-
-      <!-- 6.2 网易云关注歌手 -->
-      <template v-else-if="platformSub === 'netease-artists'">
-        <div v-if="!appStore.accounts.netease?.cookie" class="empty-box card-subtle">
-          <p>请先登录网易云音乐账号查看关注的歌手。</p>
-          <button
-            type="button"
-            class="btn btn-primary btn-sm"
-            style="margin-top: 10px"
-            @click="openAccountQrModal('netease')"
-          >
-            登录网易云
-          </button>
-        </div>
-        <div v-else-if="followedArtistsState.loading" class="empty-box card-subtle">
-          <Icons name="loader" :size="18" class="spin" /> 正在加载关注歌手…
-        </div>
-        <div v-else-if="followedArtistsState.error" class="sync-err-banner" role="alert">
-          <span>{{ followedArtistsState.error }}</span>
-          <button type="button" class="btn btn-outline btn-sm" @click="loadFollowedArtists(true)">重试</button>
-        </div>
-        <div v-else-if="followedArtistsState.items.length" class="playlist-cards-grid">
-          <div
-            v-for="c in followedArtistsState.items"
-            :key="`na_${c.id}`"
-            class="pl-tile card"
-            @click="openCreator(c)"
-          >
-            <CoverImage :src="c.avatar" :alt="c.name" :size="52" :radius="26" />
-            <div class="pl-tile-info">
-              <div class="pl-tile-name ellipsis">{{ c.name }}</div>
-              <div class="pl-tile-sub ellipsis">{{ c.description || '网易云歌手' }}</div>
-            </div>
-          </div>
-        </div>
-        <div v-else class="empty-box card-subtle">暂无关注的网易云歌手。</div>
-      </template>
-
-      <!-- 6.3 B站稍后再看 -->
-      <template v-else-if="platformSub === 'bili-watchlater'">
-        <div v-if="!appStore.accounts.bilibili?.cookie" class="empty-box card-subtle">
-          <p>请先登录哔哩哔哩账号查看稍后再看。</p>
-          <button
-            type="button"
-            class="btn btn-primary btn-sm"
-            style="margin-top: 10px"
-            @click="openAccountQrModal('bilibili')"
-          >
-            登录哔哩哔哩
-          </button>
-        </div>
-        <div v-else-if="watchLaterState.loading" class="empty-box card-subtle">
-          <Icons name="loader" :size="18" class="spin" /> 正在加载 B 站稍后再看…
-        </div>
-        <div v-else-if="watchLaterState.error" class="sync-err-banner" role="alert">
-          <span>{{ watchLaterState.error }}</span>
-          <button type="button" class="btn btn-outline btn-sm" @click="loadWatchLater(true)">重试</button>
-        </div>
-        <template v-else-if="watchLaterState.items.length">
-          <div class="cloud-meta-row">
-            <span class="badge">{{ watchLaterState.items.length }} 条视频</span>
-            <button
-              type="button"
-              class="btn btn-tonal btn-sm"
-              @click="playTrackList(watchLaterState.items, 0)"
-            >
-              <Icons name="play" :size="13" />
-              播放全部
-            </button>
-          </div>
-          <div class="track-list-wrap">
-            <div
-              v-for="(track, idx) in watchLaterState.items"
-              :key="`wl_${trackKey(track)}_${idx}`"
-              class="track-row"
-              :class="{ playing: trackKey(player.state.current) === trackKey(track) }"
-              @dblclick="playTrackList(watchLaterState.items, idx)"
-            >
-              <span class="track-index">{{ idx + 1 }}</span>
-              <CoverImage :src="track.cover" :alt="track.title" :size="40" :radius="7" />
-              <div class="min-w-0" style="cursor: pointer" @click="playTrackList(watchLaterState.items, idx)">
-                <div class="track-title ellipsis">{{ track.title }}</div>
-                <div class="track-artist ellipsis">{{ track.artist || 'B站UP主' }}</div>
-              </div>
-              <div class="track-col-album ellipsis muted">—</div>
-              <div class="track-col-platform"><span class="badge">哔哩哔哩</span></div>
-              <div class="muted tabular">{{ formatTime(track.durationSec) }}</div>
-              <div class="track-actions">
+              <div class="media-row-ops" @click.stop>
                 <button
-                  v-if="/^BV/i.test(track.platformId)"
                   type="button"
                   class="btn-icon"
-                  title="查看分P"
-                  @click="appStore.biliPartsModal = { bvid: track.platformId, title: track.title }"
+                  :class="{ active: isPlaylistPinned(pl.platform, pl.id) }"
+                  :title="isPlaylistPinned(pl.platform, pl.id) ? '取消固定到侧栏' : '固定到左侧栏'"
+                  :aria-label="isPlaylistPinned(pl.platform, pl.id) ? '取消固定到侧栏' : '固定到左侧栏'"
+                  @click="togglePinPlaylist(toRemoteRef(pl))"
                 >
-                  <Icons name="layers" :size="15" />
-                </button>
-                <button type="button" class="btn-icon" title="加入队列" @click="enqueueTrack(track)">
-                  <Icons name="queue" :size="15" />
-                </button>
-                <button type="button" class="btn-icon" title="下载" @click="requestDownloadTrack(track)">
-                  <Icons name="download" :size="15" />
+                  <Icons :name="isPlaylistPinned(pl.platform, pl.id) ? 'pin-filled' : 'pin'" :size="15" />
                 </button>
               </div>
             </div>
-          </div>
-        </template>
-        <div v-else class="empty-box card-subtle">B 站稍后再看列表为空。</div>
-      </template>
 
-      <!-- 6.4 喜马拉雅订阅 -->
-      <template v-else-if="platformSub === 'xm-subs'">
-        <div v-if="!appStore.accounts.ximalaya?.cookie" class="empty-box card-subtle">
-          <p>请先登录喜马拉雅账号查看订阅专辑。</p>
-          <button
-            type="button"
-            class="btn btn-primary btn-sm"
-            style="margin-top: 10px"
-            @click="openAccountQrModal('ximalaya')"
-          >
-            登录喜马拉雅
-          </button>
-        </div>
-        <div v-else-if="xmSubsState.loading" class="empty-box card-subtle">
-          <Icons name="loader" :size="18" class="spin" /> 正在加载喜马拉雅订阅…
-        </div>
-        <div v-else-if="xmSubsState.error" class="sync-err-banner" role="alert">
-          <span>{{ xmSubsState.error }}</span>
-          <button type="button" class="btn btn-outline btn-sm" @click="loadXmSubs(true)">重试</button>
-        </div>
-        <div v-else-if="xmSubsState.items.length" class="playlist-cards-grid">
-          <div
-            v-for="item in xmSubsState.items"
-            :key="`xmsub_${item.id}`"
-            class="pl-tile card"
-            @click="openRemoteAlbumOrPlaylist(item)"
-          >
-            <CoverImage :src="item.cover" :alt="item.title" :size="54" :radius="9" />
-            <div class="pl-tile-info">
-              <div class="pl-tile-name ellipsis">{{ item.title }}</div>
-              <div class="pl-tile-sub">
-                喜马拉雅专辑
-                <template v-if="item.trackCount != null"> · {{ item.trackCount }} 集</template>
-              </div>
-            </div>
-          </div>
-        </div>
-        <div v-else class="empty-box card-subtle">暂无喜马拉雅订阅专辑。</div>
-      </template>
-
-      <!-- 6.5 喜马拉雅喜欢的声音 -->
-      <template v-else-if="platformSub === 'xm-liked'">
-        <div v-if="!appStore.accounts.ximalaya?.cookie" class="empty-box card-subtle">
-          <p>请先登录喜马拉雅账号查看喜欢的声音。</p>
-          <button
-            type="button"
-            class="btn btn-primary btn-sm"
-            style="margin-top: 10px"
-            @click="openAccountQrModal('ximalaya')"
-          >
-            登录喜马拉雅
-          </button>
-        </div>
-        <div v-else-if="xmLikedState.loading" class="empty-box card-subtle">
-          <Icons name="loader" :size="18" class="spin" /> 正在加载喜马拉雅喜欢的声音…
-        </div>
-        <div v-else-if="xmLikedState.error" class="sync-err-banner" role="alert">
-          <span>{{ xmLikedState.error }}</span>
-          <button type="button" class="btn btn-outline btn-sm" @click="loadXmLiked(true)">重试</button>
-        </div>
-        <template v-else-if="xmLikedState.items.length">
-          <div class="cloud-meta-row">
-            <span class="badge">{{ xmLikedState.items.length }} 条声音</span>
-            <button
-              type="button"
-              class="btn btn-tonal btn-sm"
-              @click="playTrackList(xmLikedState.items, 0)"
-            >
-              <Icons name="play" :size="13" />
-              播放全部
-            </button>
-          </div>
-          <div class="track-list-wrap">
             <div
-              v-for="(track, idx) in xmLikedState.items"
-              :key="`xmlike_${trackKey(track)}_${idx}`"
-              class="track-row"
-              :class="{ playing: trackKey(player.state.current) === trackKey(track) }"
-              @dblclick="playTrackList(xmLikedState.items, idx)"
+              v-if="!filteredPlatformItems.length && !activePlatformBucket?.error"
+              class="empty-box card-subtle"
             >
-              <span class="track-index">{{ idx + 1 }}</span>
-              <CoverImage :src="track.cover" :alt="track.title" :size="40" :radius="7" />
-              <div class="min-w-0" style="cursor: pointer" @click="playTrackList(xmLikedState.items, idx)">
-                <div class="track-title ellipsis">{{ track.title }}</div>
-                <div class="track-artist ellipsis">{{ track.artist || '喜马拉雅主播' }}</div>
-              </div>
-              <div class="track-col-album ellipsis muted">{{ track.album || '—' }}</div>
-              <div class="track-col-platform"><span class="badge">喜马拉雅</span></div>
-              <div class="muted tabular">{{ formatTime(track.durationSec) }}</div>
-              <div class="track-actions">
-                <button type="button" class="btn-icon" title="加入队列" @click="enqueueTrack(track)">
-                  <Icons name="queue" :size="15" />
-                </button>
-                <button
-                  type="button"
-                  class="btn-icon is-restricted"
-                  disabled
-                  title="喜马拉雅源因版权限制禁止下载"
-                >
-                  <Icons name="ban" :size="15" />
-                </button>
-              </div>
+              {{
+                filterQuery
+                  ? `在 ${getPlatformLabel(activePlatformId)} 中未找到与「${filterQuery}」匹配的${contentKind === 'album' ? '专辑' : '歌单'}。`
+                  : `该账号暂无返回的${contentKind === 'album' ? '专辑' : '歌单'}。`
+              }}
             </div>
           </div>
         </template>
-        <div v-else class="empty-box card-subtle">暂无喜马拉雅喜欢的声音。</div>
-      </template>
-
-      <!-- 6.6 喜马拉雅关注主播 -->
-      <template v-else>
-        <div v-if="!appStore.accounts.ximalaya?.cookie" class="empty-box card-subtle">
-          <p>请先登录喜马拉雅账号查看关注的主播。</p>
-          <button
-            type="button"
-            class="btn btn-primary btn-sm"
-            style="margin-top: 10px"
-            @click="openAccountQrModal('ximalaya')"
-          >
-            登录喜马拉雅
-          </button>
-        </div>
-        <div v-else-if="xmFollowingState.loading" class="empty-box card-subtle">
-          <Icons name="loader" :size="18" class="spin" /> 正在加载关注的主播…
-        </div>
-        <div v-else-if="xmFollowingState.error" class="sync-err-banner" role="alert">
-          <span>{{ xmFollowingState.error }}</span>
-          <button type="button" class="btn btn-outline btn-sm" @click="loadXmFollowing(true)">重试</button>
-        </div>
-        <div v-else-if="xmFollowingState.items.length" class="playlist-cards-grid">
-          <div
-            v-for="c in xmFollowingState.items"
-            :key="`xmf_${c.id}`"
-            class="pl-tile card"
-            @click="openCreator(c)"
-          >
-            <CoverImage :src="c.avatar" :alt="c.name" :size="52" :radius="26" />
-            <div class="pl-tile-info">
-              <div class="pl-tile-name ellipsis">{{ c.name }}</div>
-              <div class="pl-tile-sub ellipsis">{{ c.description || '喜马拉雅主播' }}</div>
-            </div>
-          </div>
-        </div>
-        <div v-else class="empty-box card-subtle">暂无关注的喜马拉雅主播。</div>
-      </template>
-    </section>
-
-    <!-- 7. 喜马拉雅续播记录 -->
-    <section v-else class="tab-content">
-      <div class="content-head">
-        <h2>喜马拉雅断点续播</h2>
-        <button
-          v-if="ximalayaResumeList.length"
-          type="button"
-          class="btn btn-ghost btn-sm"
-          @click="clearXimalayaResumes"
-        >
-          清空续播记录
-        </button>
-      </div>
-      <div v-if="ximalayaResumeList.length" class="download-list">
-        <div
-          v-for="item in ximalayaResumeList"
-          :key="item.trackId"
-          class="dl-row card"
-          style="cursor: pointer"
-          @click="playTrackList([item.track], 0)"
-        >
-          <CoverImage :src="item.cover" :alt="item.title" :size="46" :radius="9" />
-          <div class="dl-info">
-            <div class="dl-title ellipsis">{{ item.title }}</div>
-            <div class="dl-sub ellipsis">{{ item.artist || '喜马拉雅主播' }}</div>
-          </div>
-          <span class="badge badge-accent">
-            已收听 {{ formatTime(item.positionSec) }}
-            <template v-if="item.durationSec"> / {{ formatTime(item.durationSec) }}</template>
-          </span>
-          <button type="button" class="btn btn-tonal btn-sm">继续收听</button>
-        </div>
-      </div>
-      <div v-else class="empty-box card-subtle">
-        暂无喜马拉雅续播进度。收听喜马拉雅节目时会自动保存断点，下次点击继续收听。
       </div>
     </section>
 
@@ -1556,18 +1652,256 @@ onMounted(() => {
   color: var(--text-secondary);
 }
 
-.tab-bar,
-.sub-chip-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.tab-content {
+/* Reference Image 2 Shelf Layout */
+.library-shelf {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.cat-strip-wrap {
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.cat-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--color-muted);
+  border: 1px solid var(--border);
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+.cat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: var(--radius-pill);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-fg-muted);
+  white-space: nowrap;
+  transition:
+    background-color var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard);
+}
+
+.cat-pill:hover {
+  color: var(--color-fg);
+  background: var(--surface-hover);
+}
+
+.cat-pill.active {
+  background: var(--color-card);
+  color: var(--color-fg);
+  font-weight: 600;
+}
+
+.cat-platform-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.shelf-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  padding: 0 14px;
+  border-radius: var(--radius-pill);
+  background: var(--color-muted);
+  border: 1px solid transparent;
+  transition:
+    border-color var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard);
+}
+
+.shelf-search:focus-within {
+  background: var(--color-card);
+  border-color: var(--border-strong);
+}
+
+.shelf-search-icon {
+  color: var(--color-fg-subtle);
+  flex-shrink: 0;
+}
+
+.shelf-search-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 13.5px;
+  color: var(--color-fg);
+}
+
+.shelf-search-input::placeholder {
+  color: var(--color-fg-subtle);
+}
+
+.shelf-search-clear {
+  width: 26px;
+  height: 26px;
+}
+
+.kind-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.kind-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.kind-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: var(--radius-pill);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-fg-muted);
+  background: var(--color-muted);
+  border: 1px solid transparent;
+  transition:
+    background-color var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard);
+}
+
+.kind-pill:hover {
+  color: var(--color-fg);
+  background: var(--color-muted-hover);
+}
+
+.kind-pill.active {
+  background: var(--surface-active);
+  border-color: var(--border-strong);
+  color: var(--color-fg);
+  font-weight: 600;
+}
+
+.kind-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.shelf-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.special-back-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+/* Reference Image 2 Vertical Playlist/Album List */
+.media-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.media-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-standard);
+}
+
+.media-row:hover {
+  background: var(--surface-hover);
+}
+
+.liked-row-cover,
+.special-row-cover {
+  width: 48px;
+  height: 48px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.liked-row-cover {
+  background: #E11D48;
+  color: #ffffff;
+}
+
+.special-row-cover {
+  background: var(--color-muted);
+  color: var(--color-fg-muted);
+}
+
+.special-row-cover.is-cloud {
+  background: rgba(230, 73, 111, 0.14);
+  color: #e6496f;
+}
+
+.media-row-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.media-row-title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.media-row-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--color-fg);
+}
+
+.media-row-sub {
+  font-size: 12.5px;
+  color: var(--color-fg-muted);
+  margin-top: 2px;
+}
+
+.row-kind-badge {
+  font-size: 10.5px;
+  padding: 1px 6px;
+}
+
+.row-chevron {
+  color: var(--color-fg-subtle);
+  flex-shrink: 0;
+}
+
+.media-row-ops {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
 .content-head {
@@ -1598,111 +1932,25 @@ onMounted(() => {
   flex-wrap: wrap;
 }
 
-.synced-platform-groups {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.synced-group-card {
-  padding: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.synced-group-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.synced-group-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 14.5px;
-}
-
-.acc-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
 .sync-err-banner {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px 12px;
+  padding: 10px 14px;
   border-radius: var(--radius-sm);
   background: var(--color-destructive-soft);
   color: var(--color-destructive);
   font-size: 12.5px;
 }
 
-.sync-loading,
-.empty-mini {
+.sync-loading {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 4px;
-  font-size: 12.5px;
+  padding: 20px 12px;
+  font-size: 13px;
   color: var(--text-muted);
-}
-
-.playlist-cards-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-  gap: 12px;
-}
-
-.pl-tile {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px;
-  cursor: pointer;
-  transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
-}
-
-.pl-tile:hover {
-  background: var(--surface-hover);
-  border-color: var(--border-strong);
-}
-
-.liked-cover {
-  width: 56px;
-  height: 56px;
-  border-radius: 10px;
-  background: #E11D48;
-  color: #ffffff;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.pl-tile-info {
-  flex: 1;
-  min-width: 0;
-}
-
-.pl-tile-name {
-  font-size: 14.5px;
-  font-weight: 600;
-}
-
-.pl-tile-sub {
-  font-size: 12px;
-  color: var(--text-secondary);
-  margin-top: 3px;
-  display: flex;
-  align-items: center;
-  gap: 5px;
 }
 
 .track-list-wrap {

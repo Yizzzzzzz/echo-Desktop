@@ -247,3 +247,93 @@ test('older native Netease credentials preheat missing CSRF before profile reque
   expect(calls[1].headers.Cookie).toBe('MUSIC_U=old; os=pc; appver=8.10.35; __csrf=abc+')
   expect(calls[1].url).toContain('csrf_token=abc%2B')
 })
+
+test('QQ check_sig preserves valid p_skey alongside cross-domain clearing cookie and succeeds with fallback nick', async () => {
+  native(
+    { body: 'AA==', cookies: ['qrsig=sig'] },
+    { body: "ptuiCB('0','0','https://ptlogin2.graph.qq.com/check_sig?x=1','0','','QQ昵称')", cookies: ['p_uin=o00042'] },
+    { status: 302, body: '', cookies: [
+      'p_skey=valid_pskey; Path=/; Domain=graph.qq.com',
+      'p_skey=; Expires=Fri, 02-Jan-1970 00:00:00 GMT; Path=/; Domain=ptlogin2.graph.qq.com'
+    ] },
+    { status: 302, body: '', headers: { location: 'https://y.qq.com/portal/wx_redirect.html?code=oauth_ok' } },
+    { body: qq({ musicid: 42, musickey: 'Q_H_L_ok', nick: '换票昵称' }) },
+    { body: qq({ code: 0, info: {} }) }
+  )
+  const login = await startQrLogin('qq', { persist: true })
+  const res = await login.poll()
+  expect(res.status).toBe('success')
+  expect(getAccounts().qq).toMatchObject({ nickname: '换票昵称' })
+  expect(getAccounts().qq.cookie).toContain('qqmusic_key=Q_H_L_ok')
+})
+
+test('WeChat QR long-poll timeout keeps waiting and exchange error exposes errMsg', async () => {
+  let step = 0
+  vi.stubGlobal('window', globalThis)
+  vi.stubGlobal('__TAURI_INTERNALS__', {
+    async invoke(_cmd: string, args: Row) {
+      step++
+      if (step === 1) return { status: 200, headers: {}, cookies: [], body: '<img src="/connect/qrcode/wx_u1">' }
+      if (step === 2) throw Error('请求超时')
+      if (step === 3) return { status: 200, headers: {}, cookies: [], body: 'window.wx_errcode=405;window.wx_code="bad_code";' }
+      if (step === 4) {
+        expect(JSON.parse(args.request.body).req.param.strAppid).toBe('wx48db31d50e334801')
+        return { status: 200, headers: {}, cookies: [], body: JSON.stringify({ code: 0, req: { code: 104400, data: { errMsg: '微信授权码无效' } } }) }
+      }
+      throw Error('unexpected')
+    }
+  })
+  const qr = await startQrLogin('qq', { qqChannel: 'wechat' })
+  expect((await qr.poll()).status).toBe('waiting')
+  const err = await qr.poll()
+  expect(err.status).toBe('error')
+  expect(err.message).toContain('104400')
+  expect(err.message).toContain('微信授权码无效')
+})
+
+test('Bilibili folder sync tolerates deleted/invalid entries and null collected data, while surfacing API errors', async () => {
+  save('bilibili', 'SESSDATA=ok')
+  reply(
+    { code: 0, data: { mid: 9, isLogin: true } },
+    { code: 0, data: { count: 2, list: [{ id: 10, title: '默认收藏夹', media_count: 3 }, { id: 0, title: '' }] } },
+    { code: 0, data: { count: 3, has_more: false, list: [
+      { id: 20, title: '他人夹', type: 11, media_count: 5 },
+      { id: 0, title: '已失效收藏夹', state: 1, type: 11 },
+      { id: 30, title: '缺失UP主合集', type: 21, mid: 0 }
+    ] } }
+  )
+  const lists = await syncAccountPlaylists('bilibili')
+  expect(lists.map(x => ({ id: x.id, kind: x.kind }))).toEqual([
+    { id: '10', kind: 'created' },
+    { id: '20', kind: 'favorite' }
+  ])
+
+  reply(
+    { code: 0, data: { mid: 9, isLogin: true } },
+    { code: 0, data: { count: 1, list: [{ id: 10, title: '默认收藏夹', media_count: 0 }] } },
+    { code: 0, data: null }
+  )
+  expect((await syncAccountPlaylists('bilibili')).map(x => x.id)).toEqual(['10'])
+
+  reply(
+    { code: 0, data: { mid: 9, isLogin: true } },
+    { code: -400, message: '请求参数异常' }
+  )
+  await expect(syncAccountPlaylists('bilibili')).rejects.toThrow('请求参数异常')
+})
+
+test('Kugou profile refresh falls back to /v2/get_my_info when /v3/get_my_info returns 20006', async () => {
+  save('kugou', 'userid=88; token=kg_tok')
+  mock.mockImplementationOnce(async (u) => {
+    expect(new URL(u).pathname).toBe('/v3/get_my_info')
+    return Response.json({ status: 0, error_code: 20006, data: null })
+  }).mockImplementationOnce(async (u, opts) => {
+    const parsed = new URL(u)
+    expect(parsed.pathname).toBe('/v2/get_my_info')
+    const body = JSON.parse(String(opts.body))
+    expect(String(body.visit_time)).toBe(parsed.searchParams.get('clienttime'))
+    return Response.json({ status: 1, error_code: 0, data: { nickname: '酷狗用户', pic: '//img/{size}/u.jpg' } })
+  })
+  const acc = await refreshAccountProfile('kugou')
+  expect(acc).toMatchObject({ nickname: '酷狗用户', avatar: 'https://img/400/u.jpg' })
+})

@@ -125,10 +125,10 @@ onBeforeUnmount(() => {
       'rail-no-transition': initialRailNoTransition,
     }"
   >
-    <!-- 左侧可收起导航栏 -->
+    <!-- 左侧可收起导航栏（贴底延伸至界面最底部，不被播放栏遮挡） -->
     <SidebarNav />
 
-    <!-- 右侧主内容列（自绘标题栏/顶栏搜索 + 页面视口） -->
+    <!-- 右侧主内容列（毛玻璃顶栏搜索 + 页面视口 + 底部播放坞） -->
     <div class="echo-main-column">
       <TopSearchBar />
 
@@ -151,10 +151,10 @@ onBeforeUnmount(() => {
           <SettingsView v-else-if="route.name === 'settings'" />
         </div>
       </main>
-    </div>
 
-    <!-- 底部播放坞（含情绪进度条与高潮标记占位逻辑） -->
-    <PlayerBar />
+      <!-- 底部播放坞（位于主内容列底部，不遮挡侧栏底部账号区） -->
+      <PlayerBar />
+    </div>
 
     <!-- 播放队列抽屉 -->
     <QueueDrawer />
