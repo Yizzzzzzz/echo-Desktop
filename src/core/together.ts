@@ -31,7 +31,7 @@ function wireTrack(t: Track, links: string[] = []): Row {
   }
 }
 const ms = (sec: number) => Math.min(86400000, Math.max(0, Math.floor(sec * 1000)))
-function fromWire(r: Row): Track {
+export function fromWire(r: Row): Track {
   const code = String(r.channelId).replace(/^lx-/, '')
   const platform = aliases[code] || PLATFORMS.find(x => x.id === code)?.id || 'netease'
   return {
@@ -68,12 +68,31 @@ export function joinTogether(opts: Options) {
   const endpoint = () => root + '/' + room
   const error = (e: unknown) => { if (!closed) opts.onEvent({ type: 'error', message: String(e) }) }
   const auth = () => ({ Authorization: 'Bearer ' + token })
+  // Android ListenTogetherControlOutbox keeps the latest unacknowledged
+  // event for each intent. Preserve IDs and sequence numbers across sockets.
+  const pending = new Map<string, Row>()
+  const intent = (type: string) => {
+    const key = type.replace(/^REQUEST_/, '')
+    if (key === 'PLAY' || key === 'PAUSE') return 'transport'
+    if (['SET_TRACK', 'SET_QUEUE', 'SEEK', 'PLAYBACK_MODE', 'TRACK_FINISHED'].includes(key)) return key
+  }
   function flush() {
-    while (outbox.length && socket?.readyState === 1) socket.send(JSON.stringify(outbox.shift()))
+    while (outbox.length && socket?.readyState === 1) {
+      socket.send(JSON.stringify(outbox[0]))
+      outbox.shift()
+    }
   }
   function send(e: Row) {
     if (closed || !e?.type) return
-    outbox.push({ eventId: crypto.randomUUID(), clientTimeMs: Date.now(), clientInstanceId: instance, clientSequence: ++seq, ...e })
+    const event = { eventId: crypto.randomUUID(), clientTimeMs: Date.now(), clientInstanceId: instance, clientSequence: ++seq, ...e }
+    const key = intent(e.type)
+    if (key) {
+      const old = pending.get(key)
+      if (old && outbox.includes(old)) outbox.splice(outbox.indexOf(old), 1)
+      pending.delete(key)
+      pending.set(key, event)
+    }
+    outbox.push(event)
     flush()
   }
   const hooks = { listener: () => !host, allowed: () => host || state.settings?.allowMemberControl === true, publish }
@@ -113,6 +132,9 @@ export function joinTogether(opts: Options) {
   function accept(e: Row) {
     if (closed || e.roomId && e.roomId !== room) return
     const applied = e.result?.applied, next = e.state || applied?.state, cause = e.causedBy || applied?.causedBy
+    const ack = cause?.eventId || e.result?.eventId || e.ackEventId || (['ack','control_result','control_ack'].includes(e.type) && e.eventId)
+    if (ack) for (const [key, event] of pending) if (event.eventId === ack) pending.delete(key)
+    if (e.result?.error) error(e.result.error)
     if (next && (next.roomId !== room || next.version < version)) return
     if (e.type === 'room_closed' || next?.roomStatus === 'closed') { opts.onEvent({ ...e, type: 'room_closed' }); close(); return }
     if (e.type === 'member_control_requested') forward(e)
@@ -120,7 +142,8 @@ export function joinTogether(opts: Options) {
     // Host going offline may not bump the version (or carry state at all);
     // suspension pauses local playback unconditionally (iOS room_suspended).
     const suspended = e.type === 'room_suspended'
-    if (next && (next.version !== version || suspended)) {
+    const force = !host && ['hello', 'welcome', 'room_resumed', 'reconnected'].includes(e.type)
+    if (next && (next.version !== version || suspended || force)) {
       state = next
       if (state.controllerUserUuid) host = state.controllerUserUuid === userUuid
       version = next.version
@@ -178,6 +201,16 @@ export function joinTogether(opts: Options) {
       if (closed) return ws.close()
       awaiting = false
       clearInterval(beat)
+      const batch = new Set([...pending.values(), ...outbox])
+      outbox.length = 0
+      for (const event of batch) {
+        const key = intent(event.type)
+        if (key && state.roomId && (event.type.startsWith('REQUEST_') ? host || !hooks.allowed() : !host)) {
+          pending.delete(key)
+          continue
+        }
+        outbox.push(event)
+      }
       flush()
       beat = setInterval(() => {
         if (socket !== ws) return clearInterval(beat)
@@ -203,7 +236,12 @@ export function joinTogether(opts: Options) {
       retry = setTimeout(() => {
         if (closed) return
         connect()
-        void json(endpoint() + '/state', { headers: auth() }).then(r => accept({ type: 'state', ...r })).catch(e => {
+        const current = socket
+        linkRequest = ''
+        void json(endpoint() + '/state', { headers: auth(), redirect: false }).then(r => {
+          if (socket === current) accept({ ...r, type: 'reconnected' })
+        }).catch(e => {
+          if (socket !== current) return
           error(e)
           // Room closed / token dead: stop instead of reconnecting forever.
           if (!closed && /^HTTP (401|404|410)$/.test(String(e?.message || e))) {
@@ -219,6 +257,8 @@ export function joinTogether(opts: Options) {
   function close() {
     if (closed) return
     closed = true
+    pending.clear()
+    outbox.length = 0
     if (player.room === hooks) player.room = undefined
     clearTimeout(retry)
     clearInterval(beat)
@@ -247,6 +287,7 @@ export function joinTogether(opts: Options) {
     if (r.memberSecret) saveJSON('ltw.member.' + endpoint(), r.memberSecret)
     wsUrl = r.wsUrl
     host = r.role?.toLowerCase() === 'controller' || r.state.controllerUserUuid === userUuid
+    if (player.room) throw Error('请先退出当前房间')
     player.room = hooks
     accept({ type: 'state', state: r.state, roomId: room, role: r.role, joinSecret: r.joinSecret })
     connect()

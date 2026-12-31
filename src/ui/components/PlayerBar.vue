@@ -4,10 +4,12 @@ import { player } from '../../core';
 import {
   appStore,
   broadcastTogetherState,
+  getActiveTogetherSummary,
+  isAnyTogetherConnected,
   isTrackLiked,
   navigate,
+  requestDownloadTrack,
   showToast,
-  startDownloadTrack,
   toggleLikeTrack,
 } from '../state/appStore';
 import {
@@ -254,13 +256,13 @@ function openNowPlaying(focusLyrics = false): void {
       <!-- 右侧：一起听、加歌单、下载、音量、队列 -->
       <div class="bar-right">
         <button
-          v-if="appStore.together.connected"
+          v-if="isAnyTogetherConnected()"
           type="button"
           class="badge badge-success together-pill"
           title="正在一起听，点击管理房间"
           @click="navigate({ name: 'together' })"
         >
-          一起听 · {{ appStore.together.room }}
+          {{ getActiveTogetherSummary() }}
         </button>
 
         <button
@@ -281,7 +283,7 @@ function openNowPlaying(focusLyrics = false): void {
           :disabled="!current"
           title="下载当前曲目"
           aria-label="下载当前曲目"
-          @click="current && startDownloadTrack(current)"
+          @click="current && requestDownloadTrack(current)"
         >
           <Icons name="download" :size="17" />
         </button>

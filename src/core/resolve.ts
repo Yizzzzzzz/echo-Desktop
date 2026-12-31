@@ -1,3 +1,5 @@
+import { neteaseCookie, neteasePlayerRow } from './netease'
+import { cookieFields } from './credentials'
 import Spark from 'spark-md5'
 import { invoke } from '@tauri-apps/api/core'
 import { abortable, enc, json, native, query, validUrl, type Row } from './http'
@@ -44,7 +46,8 @@ async function inspect(audio: ResolvedAudio, expected: number, signal: AbortSign
 async function netease(t: Track, q: string, signal: AbortSignal): Promise<ResolvedAudio> {
   const br = q === 'flac' ? 999000 : q === '128k' ? 128000 : 320000
   const url = 'https://music.163.com/api/song/enhance/player/url?ids=%5B' + enc(t.platformId) + '%5D&br=' + br
-  const r = (await json(url, { headers: { Referer: 'https://music.163.com/' }, timeout: 5000, signal })).data?.[0]
+  const r = cookieFields(neteaseCookie()).MUSIC_U ? await neteasePlayerRow(t.platformId, q, signal)
+    : (await json(url, { headers: { Referer: 'https://music.163.com/' }, timeout: 5000, signal })).data?.[0]
   if (+r?.code !== 200) throw Error('网易云未返回完整音频')
   if (r.freeTrialInfo != null || /^(1|true)$/i.test(r.isTrial) || preview(t.durationSec, r.time / 1000)) throw new PreviewOnlyError('网易云仅提供试听', usable(r.url) ? r.url : undefined)
   return { url: r.url, kind: 'direct', sourceName: '网易云', extension: r.type }
@@ -253,13 +256,34 @@ export async function resolveTrack(t: Track, quality = '320k'): Promise<Resolved
     return resolveOnce(t, quality, false, undefined, new Set(), false, gdAttempt)
   }
 }
-export async function downloadTrack(t: Track, quality = '320k'): Promise<string> {
+const downloads = new Map<string, { controller: AbortController, sending: boolean }>()
+
+export async function downloadTrack(t: Track, quality = '320k', transferId: string = crypto.randomUUID()): Promise<string> {
   if (t.platform === 'ximalaya') throw Error('喜马拉雅仅支持在线播放，禁止下载')
   if (!native()) throw Error('网页预览不支持下载，请使用桌面端')
-  const a = await resolveOnce(t, quality, false, undefined, new Set(), true)
-  const guessed = a.extension || new URL(a.url).pathname.split('.').pop() || ''
-  const ext = /^(mp3|flac|m4a|aac|ogg|webm|wav|opus|mp4)$/i.test(guessed) ? guessed : 'mp3'
-  const path = await invoke<string>('download_file', { url: a.url, headers: a.headers || {}, name: t.artist + ' - ' + t.title + '.' + ext })
-  if (!path?.trim()) throw Error('下载未返回文件路径')
-  return path
+  if (!transferId || downloads.has(transferId)) throw Error('下载编号无效或重复')
+  const task = { controller: new AbortController(), sending: false }
+  downloads.set(transferId, task)
+  try {
+    const signal = task.controller.signal
+    const a = await abortable(resolveOnce(t, quality, false, signal, new Set(), true), signal)
+    signal.throwIfAborted()
+    const guessed = a.extension || new URL(a.url).pathname.split('.').pop() || ''
+    const ext = /^(mp3|flac|m4a|aac|ogg|webm|wav|opus|mp4)$/i.test(guessed) ? guessed : 'mp3'
+    task.sending = true
+    const path = await invoke<string>('download_file', { transferId, url: a.url, headers: a.headers || {}, name: t.artist + ' - ' + t.title + '.' + ext })
+    if (!path?.trim()) throw Error('下载未返回文件路径')
+    return path
+  } finally { downloads.delete(transferId) }
+}
+
+export async function cancelDownload(transferId: string) {
+  const task = downloads.get(transferId)
+  if (!task) throw Error('下载不存在或已结束')
+  if (task.sending) await invoke<void>('cancel_download', { transferId })
+  else task.controller.abort(Error('下载已取消'))
+}
+export async function openDownloadDirectory() {
+  if (!native()) throw Error('请在桌面端打开下载目录')
+  await invoke<void>('open_download_directory')
 }

@@ -1,20 +1,40 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
+import { addNeteasePlaylistTracks } from '../../core';
 import {
   addTracksToPlaylist,
   appStore,
   createLocalPlaylist,
   navigate,
+  showToast,
+  syncPlatformPlaylists,
 } from '../state/appStore';
+import { toChineseError } from '../utils/format';
 import Icons from './Icons.vue';
 
 const newName = ref('');
 const createError = ref('');
+const remoteBusyId = ref('');
+const remoteError = ref('');
+
+const canAddToNetease = computed(() => {
+  const list = appStore.addToPlaylistTracks;
+  if (!list?.length) return false;
+  if (!appStore.accounts.netease?.cookie) return false;
+  return list.every((t) => t.platform === 'netease' && /^[1-9]\d*$/.test(t.platformId));
+});
+
+const neteaseCreatedPlaylists = computed(() => {
+  const items = appStore.syncedPlaylists.netease?.items ?? [];
+  return items.filter((p) => p.kind === 'created' || p.kind === 'liked');
+});
 
 function closeAddModal(): void {
   appStore.addToPlaylistTracks = null;
   newName.value = '';
   createError.value = '';
+  remoteError.value = '';
+  remoteBusyId.value = '';
 }
 
 function closeCreateModal(): void {
@@ -27,6 +47,23 @@ function handleAddTo(playlistId: string): void {
   if (!appStore.addToPlaylistTracks) return;
   addTracksToPlaylist(playlistId, appStore.addToPlaylistTracks);
   closeAddModal();
+}
+
+async function handleAddToNetease(playlistId: string, title: string): Promise<void> {
+  if (!appStore.addToPlaylistTracks || remoteBusyId.value) return;
+  remoteBusyId.value = playlistId;
+  remoteError.value = '';
+  try {
+    const songIds = appStore.addToPlaylistTracks.map((t) => t.platformId);
+    await addNeteasePlaylistTracks(playlistId, songIds);
+    showToast(`已添加到网易云歌单「${title}」`, 'success');
+    void syncPlatformPlaylists('netease', { silent: true });
+    closeAddModal();
+  } catch (err) {
+    remoteError.value = toChineseError(err, '写入网易云歌单失败');
+  } finally {
+    remoteBusyId.value = '';
+  }
 }
 
 function handleCreateAndAdd(): void {
@@ -70,7 +107,7 @@ function handleCreateAndAdd(): void {
             v-model="newName"
             type="text"
             class="input"
-            placeholder="输入新歌单名称并直接添加…"
+            placeholder="输入新本地歌单名称并直接添加…"
             @keyup.enter="handleCreateAndAdd"
           />
           <button type="button" class="btn btn-primary" @click="handleCreateAndAdd">
@@ -79,6 +116,7 @@ function handleCreateAndAdd(): void {
         </div>
         <p v-if="createError" class="field-error">{{ createError }}</p>
 
+        <div class="group-heading">本地自建歌单</div>
         <div class="pl-pick-list">
           <button
             v-for="pl in appStore.localPlaylists"
@@ -95,6 +133,27 @@ function handleCreateAndAdd(): void {
             暂无本地歌单，请在上方输入名称新建。
           </div>
         </div>
+
+        <!-- 网易云真实远端写入 -->
+        <template v-if="canAddToNetease && neteaseCreatedPlaylists.length">
+          <div class="group-heading">网易云自建歌单（同步写入远端）</div>
+          <p v-if="remoteError" class="field-error" role="alert">{{ remoteError }}</p>
+          <div class="pl-pick-list">
+            <button
+              v-for="pl in neteaseCreatedPlaylists"
+              :key="`wy_${pl.id}`"
+              type="button"
+              class="pl-pick-row"
+              :disabled="Boolean(remoteBusyId)"
+              @click="handleAddToNetease(pl.id, pl.title)"
+            >
+              <Icons name="cloud" :size="16" />
+              <span class="ellipsis pl-pick-name">{{ pl.title }}</span>
+              <span v-if="remoteBusyId === pl.id" class="badge badge-accent">写入中…</span>
+              <span v-else-if="pl.trackCount != null" class="badge tabular">{{ pl.trackCount }} 首</span>
+            </button>
+          </div>
+        </template>
       </div>
     </div>
   </div>
@@ -139,6 +198,13 @@ function handleCreateAndAdd(): void {
   gap: 8px;
 }
 
+.group-heading {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-fg-subtle);
+  margin-top: 4px;
+}
+
 .field-label {
   font-size: 13px;
   font-weight: 600;
@@ -155,7 +221,7 @@ function handleCreateAndAdd(): void {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 280px;
+  max-height: 200px;
   overflow-y: auto;
 }
 
@@ -170,7 +236,7 @@ function handleCreateAndAdd(): void {
   transition: background-color var(--dur-fast) var(--ease-standard);
 }
 
-.pl-pick-row:hover {
+.pl-pick-row:hover:not(:disabled) {
   background: var(--color-muted-hover);
   color: var(--color-fg);
 }
@@ -181,7 +247,7 @@ function handleCreateAndAdd(): void {
 }
 
 .pl-pick-empty {
-  padding: 20px;
+  padding: 18px;
   text-align: center;
   color: var(--color-fg-muted);
   font-size: 13px;

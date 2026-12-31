@@ -46,12 +46,13 @@ function device(): Device {
   const mac = '02:' + guid.slice(0, 10).match(/../g)!.join(':')
   return { guid, mac, mid: BigInt('0x' + Spark.hash(guid + mac)).toString(), dfid: '-' }
 }
-async function gateway(d: Device, path: string, extra: Row, body?: string, digest?: string) {
+async function gateway(d: Device, path: string, extra: Row, body?: string, digest?: string, router?: string) {
   const clienttime = String(Math.floor(Date.now() / 1000))
   const params: Row = { dfid: d.dfid, uuid: '-', mid: d.mid, appid: '1005', clientver: '20489', clienttime, ...extra }
-  params.signature = kgSignature(params, body ? 'OIlwieks28dk2k092lksi2UIkp' : 'NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt', body, !body)
+  const android = !!body || router != null
+  params.signature = kgSignature(params, android ? 'OIlwieks28dk2k092lksi2UIkp' : 'NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt', body, !android)
   const headers = {
-    'x-router': digest ? 'userservice.kugou.com' : body ? 'usercenter.kugou.com' : 'login-user.kugou.com',
+    ...(router === '' ? {} : { 'x-router': router ?? (digest ? 'userservice.kugou.com' : 'login-user.kugou.com') }),
     dfid: d.dfid, mid: d.mid, clienttime,
     'User-Agent': 'Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi', 'kg-rc': '1', 'kg-rec': '1', 'kg-thash': '5d816a0',
     'kg-rf': 'B9EDA08A64250DEFFBCADDEE00F8F25F',
@@ -59,7 +60,7 @@ async function gateway(d: Device, path: string, extra: Row, body?: string, diges
   }
   const r = await request('https://gateway.kugou.com' + path + '?' + query(params), {
     headers, body, binary: !!digest, method: body ? 'POST' : 'GET', redirect: false,
-    timeout: path === '/v3/get_my_info' ? 3500 : path.includes('userinfo') ? 10000 : 20000
+    timeout: path.includes('userinfo') ? 10000 : 20000
   })
   if (r.status !== 200) throw Error('酷狗 HTTP ' + r.status)
   if (!digest) return parse(r.body)
@@ -86,25 +87,49 @@ async function register(d: Device) {
   d.dfid = r.data.dfid
   saveJSON('kg.device', d)
 }
-export async function kgUserDetail(userid: number, token: string): Promise<Row> {
-  const d = loadJSON<Device | null>('kg.device', null)
-  if (!d) return {}
-  const now = Math.floor(Date.now() / 1000)
-  const p = envelope({ token, clienttime: now }).toUpperCase()
-  const body = JSON.stringify({ visit_time: now, usertype: 1, p, userid })
-  const r = await gateway(d, '/v3/get_my_info', { plat: 1, userid, token }, body)
-  const code = Number(r.error_code ?? r.errcode ?? r.code ?? 0)
-  return [0, 200].includes(code) && Number(r.status ?? 1) === 1 ? r.data || {} : {}
+let registering: Promise<Device> | undefined
+function registered(invalid?: string) {
+  const d = loadJSON<Device | null>('kg.device', null) || device()
+  if (d.dfid && d.dfid !== '-' && d.dfid !== invalid) return Promise.resolve(d)
+  d.dfid = '-'
+  return registering ??= register(d).then(() => d).finally(() => { registering = undefined })
 }
-export async function kgLoginApi(path: string, extra: Row): Promise<Row> {
-  const d = loadJSON('kg.device', device())
+export async function kgRequest(path: string, params: Row, router?: string, body?: Row): Promise<Row> {
+  let invalid: string | undefined
   for (let attempt = 0; attempt < 2; attempt++) {
-    if (d.dfid === '-') await register(d)
-    const r = await gateway(d, path, { plat: 4, srcappid: 2919, ...extra })
+    const d = await registered(invalid)
+    const r = await gateway(d, path, params, body && JSON.stringify(body), undefined, router)
     const code = Number(r.error_code ?? r.errcode ?? r.code ?? 0)
-    if (code === 20028 && !attempt) { d.dfid = '-'; continue }
-    if (![0, 200].includes(code) || Number(r.status ?? 1) !== 1 || !r.data) throw Error(r.error_msg || '酷狗扫码失败 ' + code)
+    if (code === 20028 && !attempt) { invalid = d.dfid; continue }
+    if (![0, 200].includes(code) || Number(r.status ?? 1) !== 1 || !r.data)
+      throw Error('酷狗接口或鉴权失败 ' + code + '，请检查登录状态')
     return r.data
   }
   throw Error('酷狗设备注册失效')
+}
+export async function kgUserDetail(userid: number, token: string): Promise<Row> {
+  const now = Math.floor(Date.now() / 1000)
+  const p = envelope({ token, clienttime: now }).toUpperCase()
+  return kgRequest('/v3/get_my_info', { plat: 1, userid, token }, 'usercenter.kugou.com',
+    { visit_time: now, usertype: 1, p, userid })
+}
+export function kgLoginApi(path: string, extra: Row) {
+  return kgRequest(path, { plat: 4, srcappid: 2919, ...extra })
+}
+
+// NeteaseCrypto.eApiEncrypt uses AES-128-ECB with PKCS padding. WebCrypto
+// exposes CBC, whose first block with a zero IV is the ECB block.
+export async function eapi(path: string, payload: Row) {
+  const uri = path.replace(/^\/eapi\//, '/api/')
+  const data = JSON.stringify(payload)
+  const digest = Spark.hash('nobody' + uri + 'use' + data + 'md5forencrypt')
+  const plain = utf.encode([uri, data, digest].join('-36cd479b6b5-'))
+  const key = await crypto.subtle.importKey('raw', utf.encode('e82ckenh8dichen8'), 'AES-CBC', false, ['encrypt'])
+  const chunks: Promise<string>[] = []
+  // Include the empty final slice for block-aligned messages.
+  for (let i = 0; i <= plain.length; i += 16) {
+    chunks.push(crypto.subtle.encrypt({ name: 'AES-CBC', iv: new Uint8Array(16) }, key, plain.slice(i, i + 16))
+      .then(bytes => hex(new Uint8Array(bytes, 0, 16))))
+  }
+  return 'params=' + (await Promise.all(chunks)).join('').toUpperCase()
 }

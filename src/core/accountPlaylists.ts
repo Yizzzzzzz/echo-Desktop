@@ -1,38 +1,60 @@
-import type { Fields, PlaylistResult } from './types'
-import { clean, cover, json, type Row } from './http'
+import { cookieFields, cookieHeader, qqCredentials, windows } from './credentials'
+import type { Fields, PlaylistResult, AccountPlaylist } from './types'
+import { clean, cover, json, query, type Row } from './http'
 
-export async function biliFolders(headers: Fields, checkAccount?: () => void): Promise<PlaylistResult[]> {
+export async function biliFolders(headers: Fields, checkAccount?: () => void, collected = false): Promise<AccountPlaylist[]> {
   if (!headers.Cookie) throw Error('请先登录 B 站以搜索自己的收藏夹')
   const root = 'https://api.bilibili.com/x/'
   const nav = await json(root + 'web-interface/nav', { headers, redirect: false })
   checkAccount?.()
-  if (+nav.code !== 0 || !nav.data?.isLogin || !(Number(nav.data.mid) > 0)) throw Error('请重新登录 B 站')
-  const r = await json(root + 'v3/fav/folder/created/list-all?up_mid=' + Number(nav.data.mid), { headers, redirect: false })
-  if (+r.code !== 0) throw Error(r.message || 'B 站收藏夹读取失败')
-  return (r.data?.list || []).flatMap((item: Row) => {
-    const title = clean(item.title)
-    return title && Number(item.id) > 0 ? [{
-      platform: 'bilibili', id: String(item.id), title, trackCount: Number(item.media_count) || 0
-    }] : []
-  })
+  const up_mid = Number(nav.data?.mid)
+  if (+nav.code !== 0 || !nav.data?.isLogin || !(up_mid > 0)) throw Error('请重新登录 B 站')
+  async function folders(favorite: boolean) {
+    const out = new Map<string, AccountPlaylist>()
+    let total = 0
+    for (let pn = favorite ? 1 : 0; pn <= 500; pn++) {
+      checkAccount?.()
+      const path = favorite ? 'collected/list' : pn ? 'created/list' : 'created/list-all'
+      const params = { up_mid, ...(favorite ? { platform: 'web' } : { web_location: '333.1387' }), ...(pn ? { pn, ps: 20 } : {}) }
+      const r = await json(root + 'v3/fav/folder/' + path + '?' + query(params), { headers, redirect: false })
+      checkAccount?.()
+      if (+r.code !== 0) throw Error(r.message || 'B 站收藏夹读取失败 ' + r.code)
+      const list = r.data?.list ?? (+r.data?.count === 0 ? [] : undefined)
+      if (!Array.isArray(list)) throw Error('B 站未返回收藏夹列表')
+      total = Math.max(total, Number(r.data.count) || 0)
+      const before = out.size
+      for (const item of list) {
+        const title = clean(item.title || item.name)
+        const mid = item.mid || item.upper?.mid, season = item.season_id || item.series_id
+        const collection = +item.type === 21 || (!item.type && season)
+        const id = collection ? 'season:' + mid + ':' + (season || item.id) : String(item.id)
+        if (!title || !(collection ? mid > 0 && (season || item.id) > 0 : item.id > 0)) throw Error('B 站收藏夹字段异常')
+        const count = item.media_count ?? item.total
+        out.set(id, { platform: 'bilibili', id, title, kind: favorite ? 'favorite' : 'created',
+          cover: cover(item.cover), trackCount: count >= 0 ? +count : undefined })
+      }
+      if (out.size >= total && !r.data.has_more) return [...out.values()]
+      // list-all may be truncated. Page 1 can overlap it entirely.
+      if (pn && (!list.length || before === out.size && (favorite || pn > 1))) throw Error('B 站收藏夹分页不完整')
+    }
+    throw Error('B 站收藏夹分页超限')
+  }
+  const created = await folders(false)
+  return collected ? [...created, ...await folders(true)] : created
 }
 
 export function qqAccount(headers: Fields) {
-  const values = new Map<string, string>()
-  for (const pair of (headers.Cookie || '').split(';')) {
-    const separator = pair.indexOf('=')
-    if (separator > 0) values.set(pair.slice(0, separator).trim(), pair.slice(separator + 1).trim())
-  }
-  const uin = (values.get('qqmusic_uin') || values.get('uin'))?.replace(/^o?0*(?=\d+$)/, '')
-  const authst = values.get('qqmusic_key') || values.get('qm_keyst')
-  if (!uin || uin === '0' || !authst) throw Error('请先登录 QQ 音乐以访问自己的歌单')
-  const comm = { g_tk: 5381, platform: 'yqq', ct: 24, cv: 4747474, uin, authst, tmeLoginType: values.get('tmeLoginType') || '1' }
+  const { uin, authst, tmeLoginType, values } = qqCredentials(cookieFields(headers.Cookie || ''))
+  const comm = { g_tk: 5381, platform: 'yqq', ct: 24, cv: 4747474, uin, authst, tmeLoginType }
+  headers = { ...headers, Cookie: cookieHeader(values), 'User-Agent': windows }
   async function request(module: string, method: string, param: Row): Promise<Row> {
     const root = await json('https://u.y.qq.com/cgi-bin/musicu.fcg', {
       method: 'POST', body: JSON.stringify({ comm, req: { module, method, param } }), redirect: false,
       headers: { ...headers, 'Content-Type': 'application/json; charset=utf-8' }
     })
-    if (+root.code || +root.req?.code !== 0 || !root.req.data) throw Error(root.req?.msg || 'QQ 音乐歌单读取失败')
+    const detailCode = method === 'GetLoginUserInfo' ? Number(root.req?.data?.code ?? 0) : 0
+    if (Number(root.code ?? 0) !== 0 || root.req?.code == null || +root.req.code !== 0 || !root.req.data || detailCode !== 0)
+      throw Error('QQ 音乐 ' + method + ' 失败 ' + (detailCode || root.req?.code || root.code) + ' ' + (root.req?.msg || root.message || '请检查登录状态'))
     return root.req.data
   }
   return { request, uin }
@@ -62,28 +84,31 @@ function summary(item: Row): PlaylistResult | undefined {
   const title = clean(pick('name', 'title', 'diss_name', 'dissname', 'dirName', 'dir_name'))
   if (!title || (!id && !dir)) return
   const count = Number(pick('song_cnt', 'songnum', 'songNum', 'song_num', 'song_count', 'songCount', 'songCnt', 'total_song_num', 'trackCount'))
+  const pic = pick('picurl', 'picUrl', 'pic_url', 'logo', 'cover', 'coverUrl', 'cover_url', 'pic', 'imgurl')
   // RemotePlaylistRef persists a single opaque id. Keep both CgiGetDiss arguments.
   return { platform: 'qq', id: dir > 0 ? id + ':' + dir : String(id), title,
-    cover: cover(pick('picurl', 'picUrl', 'pic_url', 'logo', 'cover', 'coverUrl', 'cover_url', 'pic', 'imgurl')),
+    cover: cover(typeof pic === 'object' ? pic.url || pic.picurl || pic.picUrl || pic.default_url : pic),
     trackCount: count >= 0 ? count : undefined }
 }
 
 export async function qqPlaylists(headers: Fields, checkAccount?: () => void) {
   const { request, uin } = qqAccount(headers)
-  const playlists = new Map<string, PlaylistResult>()
-  function append(data: Row) {
+  const playlists = new Map<string, AccountPlaylist>()
+  function append(data: Row, kind: 'created' | 'favorite') {
     const raw = rows(data)
     if (!raw) throw Error('QQ 音乐未返回歌单列表')
     const parsed = raw.map(summary).filter((item): item is PlaylistResult => !!item)
     if (raw.length && !parsed.length) throw Error('QQ 音乐歌单格式异常')
-    for (const item of parsed) playlists.set(item.id, item)
+    for (const item of parsed) playlists.set(kind + ':' + item.id, {
+      ...item, kind: kind === 'created' && (item.id.endsWith(':201') || /^我喜欢(的音乐)?$/.test(item.title)) ? 'liked' : kind
+    })
     return raw.length
   }
-  append(await request('music.musicasset.PlaylistBaseRead', 'GetPlaylistByUin', { uin }))
+  append(await request('music.musicasset.PlaylistBaseRead', 'GetPlaylistByUin', { uin }), 'created')
   for (let offset = 0, page = 0; page < 100; page++) {
     checkAccount?.()
     const before = playlists.size
-    const count = append(await request('music.musicasset.PlaylistFavRead', 'GetPlaylistFavInfo', { uin, offset, size: 50 }))
+    const count = append(await request('music.musicasset.PlaylistFavRead', 'GetPlaylistFavInfo', { uin, offset, size: 50 }), 'favorite')
     if (count < 50) return [...playlists.values()]
     if (playlists.size === before) throw Error('QQ 音乐收藏歌单分页重复')
     offset += count

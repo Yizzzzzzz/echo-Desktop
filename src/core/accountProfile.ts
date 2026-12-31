@@ -29,7 +29,7 @@ export function xmProfile(data: Row): Profile {
 }
 
 // QQ Music and Kugou vary casing, separators and nesting between login and profile APIs.
-// Only walk profile containers, so unrelated names and artwork cannot replace the user.
+// Prefer profile containers. Some responses also wrap them in arrays or numeric keys.
 const containers = ['info', 'userinfo', 'baseinfo', 'profile', 'creator', 'user', 'users', 'result']
 const avatarKeys = [
   'headpic', 'headurl', 'headpicurl', 'headimgurl', 'headimg', 'head', 'faceurl', 'portraiturl',
@@ -39,16 +39,21 @@ const avatarKeys = [
 
 export function musicProfile(data: Row): Profile {
   const rows: Row[] = []
+  let budget = 512
   function visit(value: unknown, depth: number) {
-    if (!value || typeof value !== 'object' || depth > 5) return
+    if (!value || typeof value !== 'object' || depth > 8 || --budget < 0) return
     if (Array.isArray(value)) {
-      if (value.length === 1) visit(value[0], depth + 1)
+      for (const entry of value.slice(0, 16)) visit(entry, depth + 1)
       return
     }
     const row: Row = Object.create(null)
     for (const [key, v] of Object.entries(value)) row[key.toLowerCase().replaceAll('_', '')] = v
     for (const key of containers) visit(row[key], depth + 1)
+    if (depth > 2) delete row.name
     rows.push(row)
+    for (const [key, child] of Object.entries(row)) {
+      if (!containers.includes(key) && !/token|cookie|key|album|playlist|song|banner/.test(key)) visit(child, depth + 1)
+    }
   }
   visit(data, 0)
   const nickname = profileText(...rows.flatMap(r => [r.nick, r.nickname, r.usernick, r.usernickname, r.name, r.username]))

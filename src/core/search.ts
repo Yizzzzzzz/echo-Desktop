@@ -1,17 +1,15 @@
+import { kgPlaylistRows } from './library'
+import { netease } from './netease'
+import { windows, wyAgent, qqHeaders, biliHeaders } from './credentials'
 import Spark from 'spark-md5'
 import type { PlatformId, PlaylistResult, Track } from './types'
-import { clean, cover, desktop, duration, enc, fields, form, json, query, unique, type Row } from './http'
+import { clean, cover, duration, enc, fields, form, json, query, unique, type Row } from './http'
 import { biliFolders, qqAccount, qqPlaylists } from './accountPlaylists'
 import { cookie } from './store'
 import { xmAlbum, xmSearch } from './ximalaya'
 import { ytBrowse, ytSearch, ytLists } from './youtube'
 
-export const qqHeaders = {
-  'User-Agent': desktop, Referer: 'https://y.qq.com/', Origin: 'https://y.qq.com',
-  Accept: 'application/json, text/plain, */*', 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8'
-}
-export const windows = desktop.replace('Macintosh; Intel Mac OS X 10_15_7', 'Windows NT 10.0; Win64; x64')
-export const biliHeaders = { 'User-Agent': windows, Referer: 'https://www.bilibili.com', Origin: 'https://www.bilibili.com' }
+export { windows, qqHeaders, biliHeaders }
 const biliApi = 'https://api.bilibili.com/x/'
 export async function qq(module: string, method: string, param: Row): Promise<Row> {
   const data = JSON.stringify({ comm: { ct: 11, cv: '1003006' }, req: { module, method, param } })
@@ -62,6 +60,8 @@ export function tracks(platform: PlatformId, rows: Row[] = []): Track[] {
     switch (platform) {
       case 'netease': {
         artist = names(r.ar) || names(r.artists)
+        const singer = (r.ar || r.artists)?.[0]
+        if (singer?.id > 0) raw.artistId = String(singer.id)
         const info = r.al || r.album
         album = info?.name
         albumId = info?.id
@@ -82,13 +82,21 @@ export function tracks(platform: PlatformId, rows: Row[] = []): Track[] {
         break
       }
       case 'kugou': {
-        id = r.audio_id || r.hash
-        const parts = String(r.filename || '').split(' - ')
-        title = r.songname || parts.at(-1)
-        artist = r.singername || (parts.length > 1 ? parts[0] : '')
-        album = r.album_name
-        albumId = r.album_id
-        image = r.imgurl
+        const audio = r.audio_id || r.audioid || r.Audioid
+        raw.hash = r.hash || r.filehash || r.file_hash || r.FileHash || ''
+        raw['320hash'] = r['320hash'] || r.hash_320 || r.HASH320 || ''
+        raw.sqhash = r.sqhash || r.sq_hash || r.SQHash || ''
+        id = audio && +audio !== 0 ? audio : raw.hash
+        const parts = String(r.filename || r.file_name || r.FileName || r.name || '').split(' - ')
+        title = r.songname || r.song_name || r.SongName || r.title || parts.at(-1)
+        artist = r.singername || r.singer_name || r.author_name || r.SingerName || r.singer ||
+          (r.authors || r.singers || []).map((x: Row) => x.author_name || x.name).filter(Boolean).join('、') || (parts.length > 1 ? parts[0] : '')
+        album = r.album_name || r.albumname || r.AlbumName
+        albumId = r.album_id || r.albumid || r.AlbumID
+        image = r.imgurl || r.pic || r.album_cover || r.album_img || r.cover
+        const ms = r.duration_ms || r.timelength
+        seconds = seconds || r.Duration || r.time
+        seconds = ms ? ms / 1000 : seconds >= 10000 ? seconds / 1000 : seconds
         break
       }
       case 'migu':
@@ -191,7 +199,7 @@ export async function searchPlaylists(platform: PlatformId, keyword: string): Pr
         : await biliFolders({ ...biliHeaders, Cookie: auth }, checkAccount)
       checkAccount()
       const term = keyword.trim().toLowerCase()
-      return lists.filter(p => p.title.toLowerCase().includes(term) || p.id.split(':')[0] === term)
+      return lists.filter(p => p.title.toLowerCase().includes(term) || p.id.split(':')[0] === term).map(({ kind, ...list }) => list)
     }
   }
   return unique((rows || []).flat(3).map((r: Row): PlaylistResult => ({
@@ -203,26 +211,44 @@ export async function searchPlaylists(platform: PlatformId, keyword: string): Pr
 
 export async function playlistTracks(platform: PlatformId, id: string): Promise<Track[]> {
   if (platform === 'youtube') return ytBrowse(id)
+  if (platform === 'kugou' && id.startsWith('kg:')) {
+    const rows = await kgPlaylistRows(id)
+    const songs = tracks(platform, rows.map(x => x.row))
+    if (rows.length && !songs.length) throw Error('酷狗未返回有效曲目')
+    return songs
+  }
+  if (platform === 'bilibili' && /^(season|series):/.test(id)) return biliSeason(id)
   if (!(platform === 'qq' ? /^\d+(?::\d+)?$/ : /^\d+$/).test(id)) throw Error('歌单 ID 无效')
   if (platform === 'ximalaya') return xmAlbum(id)
   if (platform === 'bilibili' || platform === 'qq') return accountPlaylist(platform, id)
   if (platform === 'netease') {
+    const auth = cookie(platform)
+    const check = () => { if (auth !== cookie(platform)) throw Error('账号已切换，请重新打开歌单') }
     const r = await json(wy + 'api/v6/playlist/detail', {
       method: 'POST', body: query({ id, n: 100000, s: 8 }),
-      headers: { ...form, Referer: wy, Cookie: cookie(platform) }
+      redirect: false, headers: { ...form, Referer: wy, Origin: 'https://music.163.com', 'User-Agent': wyAgent, Cookie: auth }
     })
+    check()
     const list = r.playlist || r.result
     if (!list || (r.code != null && +r.code !== 200)) throw Error(r.message || '获取歌单失败')
     const found = new Map(tracks(platform, list.tracks).map(t => [t.platformId, t]))
     const ids: string[] = list.trackIds?.map((x: Row) => String(x.id)) || []
     const missing = ids.filter(id => !found.has(id))
     for (let i = 0; i < missing.length; i += 100) {
-      const detail = await json(wy + 'api/song/detail?ids=' + enc('[' + missing.slice(i, i + 100).join(',') + ']'), { headers: { Referer: wy, Cookie: cookie(platform) } })
+      const slice = missing.slice(i, i + 100)
+      if (slice.some(id => !/^[1-9]\d*$/.test(id))) throw Error('网易云歌单曲目 ID 无效')
+      const ids = '[' + slice.join(',') + ']'
+      const detail = /(?:^|;\s*)MUSIC_U=\S+/.test(auth)
+        ? await netease('v3/song/detail', { ids, c: JSON.stringify(slice.map(id => ({ id: Number(id) }))) }, true)
+        : await json(wy + 'api/song/detail?ids=' + enc(ids), { headers: { Referer: wy, Cookie: auth } })
+      check()
       if (!Array.isArray(detail.songs) || (detail.code != null && +detail.code !== 200)) {
         throw Error(detail.message || '网易云歌单曲目补全失败')
       }
       for (const t of tracks(platform, detail.songs)) found.set(t.platformId, t)
     }
+    if (!found.size && (ids.length || list.trackCount > 0 || !Array.isArray(list.tracks) && !Array.isArray(list.trackIds)))
+      throw Error('网易云歌单未返回有效曲目')
     return ids.length ? ids.flatMap(id => found.get(id) ?? []) : [...found.values()]
   }
   const result = new Map<string, Track>()
@@ -258,9 +284,11 @@ async function accountPlaylist(platform: 'bilibili' | 'qq', id: string): Promise
       const url = biliApi + 'v3/fav/resource/list?media_id=' + id + '&pn=' + page + '&ps=20&platform=web'
       const r = await json(url, { headers: { ...biliHeaders, Cookie: auth } })
       if (+r.code !== 0) throw Error(r.message || '收藏夹读取失败')
+      if (r.data !== null && !Array.isArray(r.data?.medias) && r.data?.info?.media_count !== 0) throw Error('B 站未返回收藏夹曲目列表')
       const raw: Row[] = r.data?.medias || []
       rows = raw.filter(x => x.title !== '已失效视频')
-      more = !!r.data?.has_more && raw.length > 0
+      if (!raw.length && r.data?.has_more) throw Error('B 站收藏夹分页提前结束')
+      more = !!r.data?.has_more
       if (more) {
         const key = JSON.stringify(raw.map(x => x.id ?? x.bvid))
         if (pages.has(key)) throw Error('收藏夹分页重复')
@@ -272,7 +300,8 @@ async function accountPlaylist(platform: 'bilibili' | 'qq', id: string): Promise
       const param = { disstid, dirid, tag: 1, song_begin: offset, song_num: 200, userinfo: 1, orderlist: 1, onlysonglist: 0 }
       const d = await request('music.srfDissInfo.DissInfo', 'CgiGetDiss', param)
       const cd = d.cdlist?.[0] || d.cdlist
-      rows = d.songlist || cd?.songlist || d.list || []
+      rows = d.songlist || cd?.songlist || d.list
+      if (!Array.isArray(rows)) throw Error('QQ 音乐歌单缺少曲目列表')
       offset += rows.length
       const total = d.total_song_num || d.songnum || d.song_num || d.total || d.dirinfo?.songnum || cd?.songnum
       more = total ? offset < total : rows.length >= 200
@@ -280,6 +309,33 @@ async function accountPlaylist(platform: 'bilibili' | 'qq', id: string): Promise
     if (cookie(platform) !== auth) throw Error('账号已切换，请重新打开歌单')
     const before = seen.size
     for (const item of tracks(platform, rows)) seen.set(item.id, item)
-    if (!more || platform === 'qq' && seen.size === before) return [...seen.values()]
+    if (platform === 'bilibili' && rows.length && seen.size === before) throw Error('B 站曲目分页重复或格式异常')
+    if (platform === 'qq' && (more || rows.length) && seen.size === before) throw Error('QQ 音乐曲目分页重复或格式异常')
+    if (!more) return [...seen.values()]
   }
+}
+
+async function biliSeason(id: string): Promise<Track[]> {
+  if (!/^(season|series):[1-9]\d*:[1-9]\d*$/.test(id)) throw Error('B 站合集 ID 无效')
+  const [kind, mid, season_id] = id.split(':')
+  const auth = cookie('bilibili')
+  const call = kind === 'season' ? await biliSession() : undefined
+  const out = new Map<string, Track>()
+  for (let page_num = 1; page_num <= 500; page_num++) {
+    const data = call ? await call('polymer/web-space/seasons_archives_list', {
+      mid, season_id, sort_reverse: false, page_num, page_size: 30, web_location: '333.999'
+    }) : await json(biliApi + 'series/archives?' + query({ mid, series_id: season_id, only_normal: true, sort: 'desc', pn: page_num, ps: 30 }),
+      { headers: { ...biliHeaders, Cookie: auth }, redirect: false }).then(r => {
+        if (+r.code !== 0) throw Error(r.message || 'B 站系列读取失败')
+        return r.data
+      })
+    if (auth !== cookie('bilibili')) throw Error('账号已切换，请重新加载')
+    if (!Array.isArray(data?.archives)) throw Error('B 站未返回合集列表')
+    const before = out.size
+    for (const t of tracks('bilibili', data.archives)) out.set(t.id, t)
+    const total = data.page?.total ?? data.meta?.total
+    if (total != null ? out.size >= total : data.archives.length < 30) return [...out.values()]
+    if (out.size === before) throw Error('B 站合集分页不完整')
+  }
+  throw Error('B 站合集分页超限')
 }

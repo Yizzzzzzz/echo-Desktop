@@ -1,17 +1,26 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod network;
+mod downloads;
+mod discovery;
+mod netease;
 
 use axum::{body::Body, extract::{Path, State}, http::{header, HeaderMap, StatusCode},
            response::Response, routing::get, Router};
 use network::{address, send, Fields, Purpose};
 use reqwest::{Method, Url};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, net::Ipv4Addr, path::PathBuf};
 use tauri::Manager;
-use tokio::{fs, io::AsyncWriteExt, sync::{Mutex, OnceCell}};
+use tokio::sync::{Mutex, OnceCell};
 use uuid::Uuid;
 
-type Streams = Arc<Mutex<HashMap<String, (Url, Fields)>>>;
+#[derive(Clone)]
+enum Source {
+    Remote(Url, Fields),
+    Local(PathBuf),
+    Lan(Url, String),
+}
+type Streams = Arc<Mutex<HashMap<String, Source>>>;
 
 struct Relay {
     streams: Streams,
@@ -20,13 +29,27 @@ struct Relay {
 
 async fn stream(State(streams): State<Streams>, Path(id): Path<String>, method: Method,
                 incoming: HeaderMap) -> Result<Response, StatusCode> {
-    let (url, mut headers) = streams.lock().await.get(&id).cloned().ok_or(StatusCode::NOT_FOUND)?;
+    let source = streams.lock().await.get(&id).cloned().ok_or(StatusCode::NOT_FOUND)?;
+    let (url, mut headers, lan) = match source {
+        Source::Local(path) => return downloads::serve(path, method, incoming).await,
+        Source::Remote(url, headers) => (url, headers, false),
+        Source::Lan(url, token) => (url, Fields::from([("Authorization".into(), format!("Bearer {token}"))]), true),
+    };
     if let Some(range) = incoming.get(header::RANGE).and_then(|v|v.to_str().ok()) {
         headers.insert("Range".into(),range.to_owned());
     }
     headers.insert("Accept-Encoding".into(),"identity".into());
-    let res = send(url,method,headers,None,true,Purpose::Stream).await
-        .map_err(|_| StatusCode::BAD_GATEWAY)?;
+    let res = if lan {
+        let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(std::time::Duration::from_secs(10)).build().map_err(|_| StatusCode::BAD_GATEWAY)?;
+        let mut req = client.request(method, url);
+        for (key, value) in headers { req = req.header(key, value); }
+        let response = req.send().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+        if response.status().is_redirection() { return Err(StatusCode::BAD_GATEWAY); }
+        response
+    } else {
+        send(url, method, headers, None, true, Purpose::Stream).await.map_err(|_| StatusCode::BAD_GATEWAY)?
+    };
     let mut builder = Response::builder().status(res.status())
         .header(header::CACHE_CONTROL,"private, no-store, max-age=0")
         .header("X-Content-Type-Options","nosniff")
@@ -41,7 +64,29 @@ async fn stream(State(streams): State<Streams>, Path(id): Path<String>, method: 
 
 #[tauri::command]
 async fn open_stream(relay: tauri::State<'_,Relay>, url: String, headers: Fields) -> Result<String,String> {
-    let target = address(&url)?;
+    register(&relay, Source::Remote(address(&url)?, headers)).await
+}
+
+#[tauri::command]
+async fn open_download(app: tauri::AppHandle, relay: tauri::State<'_, Relay>, path: String) -> Result<String,String> {
+    let dir = downloads::directory(&app)?;
+    let path = downloads::checked(&dir, std::path::Path::new(&path))?;
+    register(&relay, Source::Local(path)).await
+}
+
+#[tauri::command]
+async fn open_lan_stream(relay: tauri::State<'_, Relay>, host: Ipv4Addr, port: u16,
+                         media_id: String, token: String) -> Result<String,String> {
+    if !host.is_private() || port == 0 || token.is_empty() || token.len() > 1024
+        || !token.bytes().all(|c| c.is_ascii_graphic()) || Uuid::parse_str(&media_id)
+            .map(|u| u.to_string() != media_id).unwrap_or(true) {
+        return Err("局域网媒体参数无效".into());
+    }
+    let url = address(&format!("http://{host}:{port}/media/{media_id}"))?;
+    register(&relay, Source::Lan(url, token)).await
+}
+
+async fn register(relay: &Relay, source: Source) -> Result<String,String> {
     let port = relay.port.get_or_try_init(|| async {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1",0)).await?;
         let port = listener.local_addr()?.port();
@@ -50,7 +95,7 @@ async fn open_stream(relay: tauri::State<'_,Relay>, url: String, headers: Fields
         Ok::<u16,std::io::Error>(port)
     }).await.map_err(|e|e.to_string())?;
     let id = Uuid::new_v4().to_string();
-    relay.streams.lock().await.insert(id.clone(),(target,headers));
+    relay.streams.lock().await.insert(id.clone(),source);
     Ok(format!("http://127.0.0.1:{port}/{id}"))
 }
 
@@ -76,44 +121,6 @@ fn filename(input: &str) -> Result<(String,String),String> {
     Ok((if reserved {format!("_{name}")} else {name.into()},ext))
 }
 
-#[tauri::command]
-async fn download_file(app: tauri::AppHandle, url: String, headers: Fields, name: String) -> Result<String,String> {
-    let (stem,ext) = filename(&name)?;
-    let dir = app.path().download_dir().map_err(|e| e.to_string())?.join("Echo");
-    fs::create_dir_all(&dir).await.map_err(|e|e.to_string())?;
-    let mut res = tokio::time::timeout(Duration::from_secs(60),
-        send(address(&url)?,Method::GET,headers,None,true,Purpose::Download))
-        .await.map_err(|_| "下载连接超时")??;
-    let mime = res.headers().get(header::CONTENT_TYPE).and_then(|v|v.to_str().ok()).unwrap_or("");
-    if !res.status().is_success() || mime.starts_with("text/") || mime.contains("json") {
-        return Err(format!("下载失败，响应状态 {}",res.status()));
-    }
-    let mut index = 0;
-    let (path,mut file) = loop {
-        let path = dir.join(if index==0 {format!("{stem}.{ext}")} else {format!("{stem} ({index}).{ext}")});
-        match fs::OpenOptions::new().write(true).create_new(true).open(&path).await {
-            Ok(file) => break (path,file),
-            Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists => index+=1,
-            Err(e) => return Err(e.to_string()),
-        }
-    };
-    let result = async {
-        let mut wrote = false;
-        while let Some(data) = res.chunk().await.map_err(|_| "音频传输中断")? {
-            file.write_all(&data).await.map_err(|e|e.to_string())?;
-            wrote |= !data.is_empty();
-        }
-        if !wrote {return Err("音频为空".to_string())}
-        file.flush().await.map_err(|e|e.to_string())
-    }.await;
-    drop(file);
-    if let Err(error) = result {
-        let _ = fs::remove_file(path).await;
-        return Err(error);
-    }
-    Ok(path.to_string_lossy().into_owned())
-}
-
 fn main() {
     let builder = tauri::Builder::default();
 
@@ -128,7 +135,10 @@ fn main() {
 
     builder
         .manage(Relay {streams: Streams::default(),port: OnceCell::new()})
-        .invoke_handler(tauri::generate_handler![network::http_request,download_file,open_stream,release_stream])
+        .manage(downloads::Transfers::default())
+        .invoke_handler(tauri::generate_handler![network::http_request,downloads::download_file,
+            downloads::cancel_download, downloads::open_download_directory, open_download,
+            discovery::discover_lan, netease::netease_device, open_lan_stream, open_stream, release_stream])
         .run(tauri::generate_context!())
         .expect("Echo 启动失败");
 }

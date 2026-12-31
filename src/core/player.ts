@@ -225,7 +225,8 @@ export class EchoPlayer {
       const source = candidate || await resolveOnce(t, this.quality, false, signal, this.excluded, false, this.gdAttempt)
       if (signal.aborted) return
       let url = source.url
-      if (native() && (t.platform === 'ximalaya' || Object.keys(source.headers || {}).length)) {
+      if (source.kind === 'local' || source.kind === 'lan') this.relay = url
+      else if (native() && (t.platform === 'ximalaya' || Object.keys(source.headers || {}).length)) {
         url = await invoke<string>('open_stream', { url, headers: source.headers || {} })
         if (signal.aborted) { void invoke('release_stream', { url }); return }
         this.relay = url
@@ -294,7 +295,9 @@ export class EchoPlayer {
         this.wanted = false
         this.session = new ListeningSession(t, change => this.onListening?.(change))
         if (s.durationSec) s.positionSec = s.durationSec
-        if (!this.room?.listener()) void this.next(true)
+        if (source.kind === 'local') {
+          if (s.mode === 'repeat-one') { this.position(0); void this.toggle() }
+        } else if (!this.room?.listener()) void this.next(true)
       }
       audio.onerror = fail
       audio.volume = s.volume
@@ -337,6 +340,11 @@ export class EchoPlayer {
     if (this.active !== source) return
     this.pendingPosition = this.state.positionSec
     this.release()
+    if (source.kind === 'local' || source.kind === 'lan') {
+      this.wanted = this.state.loading = false
+      this.state.error = source.kind === 'local' ? '下载文件不可读或格式不支持' : '局域网音频加载失败'
+      return
+    }
     this.excluded.add(source.url)
     const [url, ...backups] = source.backups || []
     if (url) return this.load({ ...source, url, backups }, undefined, true)
@@ -352,6 +360,20 @@ export class EchoPlayer {
     this.state.loading = false
     this.wanted = false
     this.state.error = native() ? '音频加载失败或仅提供试听' : '网页预览受跨域或请求头限制，请使用桌面端'
+  }
+  async playDownloaded(track: Track, path: string) {
+    if (!native()) throw Error('本地播放需要桌面端')
+    if (this.room || track.platform === 'ximalaya') throw Error('当前不支持播放此下载文件')
+    const owner = this.controller
+    const url = await invoke<string>('open_download', { path })
+    if (!url) throw Error('未获得下载文件地址')
+    if (owner !== this.controller || this.room) {
+      await invoke('release_stream', { url })
+      throw Error('播放任务已切换')
+    }
+    await this.start([track], 0, { tracks: [track], index: 0, playing: true, position: 0, mode: this.state.mode,
+      audio: { url, kind: 'local', sourceName: '本地下载' } })
+    if (this.state.error) throw Error(this.state.error)
   }
   async playTracks(tracks: Track[], startIndex = 0) {
     if (this.room && !this.room.allowed()) return
@@ -428,10 +450,34 @@ export class EchoPlayer {
     this.prefetch()
     this.room?.publish('PLAYBACK_MODE')
   }
+  async waitForRoomAudio(url: string, signal: AbortSignal) {
+    const audio = this.audio
+    if (!audio || this.active?.url !== url) throw Error('局域网媒体已更换')
+    audio.preload = 'auto'
+    const until = performance.now() + 20000
+    while (audio.readyState < 3 || audio.seeking) {
+      signal.throwIfAborted()
+      if (this.audio !== audio || audio.error || performance.now() >= until) throw Error('局域网音频未就绪')
+      await new Promise(resolve => setTimeout(resolve, 40))
+    }
+  }
+  releaseRoomAudio() {
+    if (this.active?.kind === 'lan') {
+      this.controller.abort()
+      this.release()
+      this.wanted = false
+      this.history = []
+      this.session = undefined
+      this.clearPrefetch()
+      Object.assign(this.state, { current: undefined, queue: [], index: -1, loading: false,
+        positionSec: 0, durationSec: 0, error: undefined })
+    }
+  }
   async applyRoom(r: Remote) {
     const s = this.state
     this.savedQueue = undefined
     s.mode = r.mode
+    if (r.audio?.kind === 'lan' && this.active?.url !== r.audio.url) return this.start(r.tracks, r.index, r)
     if (this.restored || !sameTrack(r.tracks[r.index], s.current) || s.error || r.audio && !this.active) return this.start(r.tracks, r.index, r)
     if (s.index !== r.index || s.queue.length !== r.tracks.length || s.queue.some((t, i) => !sameTrack(t, r.tracks[i]))) {
       this.history = []
@@ -446,3 +492,5 @@ export class EchoPlayer {
   }
 }
 export const player = new EchoPlayer()
+
+export const playDownloaded = (track: Track, path: string) => player.playDownloaded(track, path)

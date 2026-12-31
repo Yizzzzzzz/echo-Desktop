@@ -464,6 +464,7 @@ test('all five login sessions follow provider polling and credential exchange', 
   host.window = globalThis
   host.__TAURI_INTERNALS__ = {
     invoke: async (cmd: string, { request }: { request: LoginRequest }) => {
+      if (cmd === 'netease_device') return JSON.stringify({ token: '', cookies: '' })
       requests.push(request)
       assert.equal(cmd, 'http_request')
       const step = replies.shift()!
@@ -522,7 +523,7 @@ test('all five login sessions follow provider polling and credential exchange', 
     const n = await startQrLogin('netease')
     for (const [code, expected] of [[801, 'waiting'], [802, 'scanned'], [803, 'success']]) {
       replies.push({ path: '/weapi/login/qrcode/client/login', body: { code, cookie: 'MUSIC_U=fake; Path=/' } })
-      if (code === 803) replies.push({ path: '/weapi/w/nuser/account/get', body: { code: 200, profile: { nickname: '云', avatarUrl: 'http://a/wy' } } })
+      if (code === 803) replies.push({ path: '/weapi/w/nuser/account/get', body: { code: 200, profile: { userId: 123, nickname: '云', avatarUrl: 'http://a/wy' } } })
       assert.equal((await n.poll()).status, expected)
     }
     assert.equal((await n.poll()).account?.nickname, '云')

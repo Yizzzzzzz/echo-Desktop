@@ -11,8 +11,8 @@ import {
   broadcastTogetherState,
   isTrackLiked,
   navigate,
+  requestDownloadTrack,
   showToast,
-  startDownloadTrack,
   toggleLikeTrack,
   trackKey,
   updateSettings,
@@ -363,7 +363,7 @@ watch(
               type="button"
               class="np-action-pill"
               title="下载到本地"
-              @click="startDownloadTrack(current)"
+              @click="requestDownloadTrack(current)"
             >
               <Icons name="download" :size="15" />
               <span>下载</span>

@@ -25,10 +25,13 @@ import {
   neteaseTopPlaylists,
   player,
   playlistTracks,
+  youtubeHome,
   type BiliMusicRankPeriod,
   type NeteaseHomePlaylist,
   type PlatformId,
   type Track,
+  type YoutubeHomeItem,
+  type YoutubeHomeShelf,
 } from '../../core';
 import {
   appStore,
@@ -132,6 +135,121 @@ const BILI_RANK_TABS: BiliRankTabMeta[] = [
 ];
 
 const greeting = ref(formatGreeting());
+const homeMode = ref<'domestic' | 'international'>('domestic');
+
+// 按设置页保存的顺序渲染各栏目分组
+const majorOrder = computed(() => appStore.homeOrders.major);
+const radarOrder = computed(() => appStore.homeOrders.radar);
+const internationalOrder = computed(() => appStore.homeOrders.international);
+const feedKindOrder = computed(() => appStore.homeOrders.feed);
+
+const orderedTrendingTabs = computed<TrendingTabMeta[]>(() => {
+  const map = new Map(TRENDING_TABS.map((t) => [t.id, t]));
+  return appStore.homeOrders.trending
+    .map((id) => map.get(id as TrendingTabId))
+    .filter((x): x is TrendingTabMeta => Boolean(x));
+});
+
+const orderedRecommendedTabs = computed<RecommendedTabMeta[]>(() => {
+  const map = new Map(RECOMMENDED_TABS.map((t) => [t.id, t]));
+  return appStore.homeOrders.recommended
+    .map((id) => map.get(id as RecommendedTabId))
+    .filter((x): x is RecommendedTabMeta => Boolean(x));
+});
+
+// YouTube 国际首页状态
+const ytHome = reactive({
+  shelves: [] as YoutubeHomeShelf[],
+  continuation: undefined as string | undefined,
+  loading: false,
+  loadingMore: false,
+  loaded: false,
+  error: '',
+});
+let ytHomeToken = 0;
+
+function ytKindLabel(kind: YoutubeHomeItem['kind']): string {
+  if (kind === 'track') return '单曲';
+  if (kind === 'playlist') return '歌单';
+  if (kind === 'album') return '专辑';
+  return '歌手';
+}
+
+const ytSpotlightItems = computed<YoutubeHomeItem[]>(() => {
+  const firstShelf = ytHome.shelves[0];
+  return firstShelf ? firstShelf.items.slice(0, 6) : [];
+});
+
+const ytFeedShelves = computed<YoutubeHomeShelf[]>(() => {
+  const priority = feedKindOrder.value;
+  const rank = (kind: YoutubeHomeItem['kind']) => {
+    const idx = priority.indexOf(kind);
+    return idx === -1 ? 99 : idx;
+  };
+  const rest = ytHome.shelves.length > 1 ? ytHome.shelves.slice(1) : ytHome.shelves;
+  return rest.map((shelf) => ({
+    ...shelf,
+    items: [...shelf.items].sort((a, b) => rank(a.kind) - rank(b.kind)),
+  }));
+});
+
+async function loadYoutubeHome(reset = true): Promise<void> {
+  if (reset) {
+    if (ytHome.loading) return;
+    ytHome.loading = true;
+    ytHome.error = '';
+  } else {
+    if (ytHome.loadingMore || !ytHome.continuation) return;
+    ytHome.loadingMore = true;
+    ytHome.error = '';
+  }
+  const token = ++ytHomeToken;
+  try {
+    const res = await youtubeHome(reset ? undefined : ytHome.continuation);
+    if (token !== ytHomeToken) return;
+    ytHome.shelves = reset ? res.shelves : [...ytHome.shelves, ...res.shelves];
+    ytHome.continuation = res.continuation;
+    ytHome.loaded = true;
+  } catch (err) {
+    if (token !== ytHomeToken) return;
+    ytHome.error = toChineseError(err, '加载 YouTube 国际首页失败，请检查网络或代理环境');
+  } finally {
+    if (token === ytHomeToken) {
+      ytHome.loading = false;
+      ytHome.loadingMore = false;
+    }
+  }
+}
+
+function switchHomeMode(mode: 'domestic' | 'international'): void {
+  if (homeMode.value === mode) return;
+  homeMode.value = mode;
+  if (mode === 'international' && !ytHome.loaded && !ytHome.loading) {
+    void loadYoutubeHome(true);
+  }
+}
+
+function handleYoutubeItemClick(item: YoutubeHomeItem, shelf: YoutubeHomeShelf): void {
+  // 契约：只将 track 类型传给播放器
+  if (item.kind === 'track' && item.track) {
+    const tracks = shelf.items
+      .filter((x): x is YoutubeHomeItem & { track: Track } => x.kind === 'track' && Boolean(x.track))
+      .map((x) => x.track);
+    const idx = tracks.findIndex((t) => t.id === item.track!.id);
+    void playTrackList(tracks.length ? tracks : [item.track], Math.max(0, idx));
+    return;
+  }
+  navigate({
+    name: 'remote-playlist',
+    playlist: {
+      id: item.id,
+      platform: 'youtube',
+      title: item.title,
+      cover: item.cover,
+      isXimalayaAlbum: false,
+    },
+  });
+}
 
 const recentTracks = computed(() => getMergedRecentTracks().slice(0, 12));
 const enabledSourcesCount = computed(() => appStore.sources.filter((s) => s.enabled).length);
@@ -234,13 +352,15 @@ const biliHotSongs = reactive<SectionLoadState<Track>>({
 
 const anyLoading = computed(
   () =>
-    radarSongs.loading ||
-    dailySongs.loading ||
-    personalFm.loading ||
-    activeTrendingState.value.loading ||
-    activeRecommendedState.value.loading ||
-    activeBiliRankState.value.loading ||
-    biliHotSongs.loading,
+    (homeMode.value === 'international'
+      ? ytHome.loading
+      : radarSongs.loading ||
+        dailySongs.loading ||
+        personalFm.loading ||
+        activeTrendingState.value.loading ||
+        activeRecommendedState.value.loading ||
+        activeBiliRankState.value.loading ||
+        biliHotSongs.loading),
 );
 
 // 独立竞态令牌
@@ -552,6 +672,10 @@ function handleBiliPeriodChange(event: Event): void {
 
 function refreshHome(): void {
   greeting.value = formatGreeting();
+  if (homeMode.value === 'international') {
+    void loadYoutubeHome(true);
+    return;
+  }
   for (const key of Object.keys(trendingStates) as TrendingTabId[]) {
     trendingStates[key].loaded = false;
   }
@@ -656,6 +780,12 @@ watch(neteaseCookie, () => {
 });
 
 onMounted(() => {
+  if (orderedTrendingTabs.value.length) {
+    activeTrendingId.value = orderedTrendingTabs.value[0].id;
+  }
+  if (orderedRecommendedTabs.value.length) {
+    activeRecommendedId.value = orderedRecommendedTabs.value[0].id;
+  }
   void Promise.allSettled([
     loadRadarSongs(false),
     loadDailySongs(false),
@@ -678,50 +808,231 @@ onMounted(() => {
           {{ greeting.subtitle }} · 已登录 {{ loggedInCount }} 个平台 · 已启用 {{ enabledSourcesCount }} 个音源
         </p>
       </div>
-      <button
-        type="button"
-        class="btn btn-ghost btn-sm"
-        :disabled="anyLoading"
-        title="刷新首页推荐"
-        @click="refreshHome"
-      >
-        <Icons name="refresh" :size="15" :class="{ spin: anyLoading }" />
-        刷新推荐
-      </button>
-    </header>
+      <div class="header-right-ops">
+        <div class="home-mode-tabs" role="tablist" aria-label="首页内容源">
+          <button
+            type="button"
+            role="tab"
+            class="home-mode-btn"
+            :class="{ active: homeMode === 'domestic' }"
+            :aria-selected="homeMode === 'domestic'"
+            @click="switchHomeMode('domestic')"
+          >
+            国内首页
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="home-mode-btn"
+            :class="{ active: homeMode === 'international' }"
+            :aria-selected="homeMode === 'international'"
+            @click="switchHomeMode('international')"
+          >
+            <Icons name="globe" :size="13" />
+            YouTube 国际首页
+          </button>
+        </div>
 
-    <!-- 1. 继续播放 (CONTINUE) -->
-    <section v-if="recentTracks.length" class="home-section">
-      <div class="section-head">
-        <h2>继续播放</h2>
         <button
           type="button"
           class="btn btn-ghost btn-sm"
-          @click="navigate({ name: 'library', tab: 'recent' })"
+          title="前往歌单广场与官方榜单"
+          @click="navigate({ name: 'discover', tab: 'square' })"
         >
-          查看全部
+          <Icons name="compass" :size="14" />
+          广场与榜单
         </button>
-      </div>
-      <div class="continue-strip">
-        <button
-          v-for="(track, idx) in recentTracks"
-          :key="`${trackKey(track)}_${idx}`"
-          type="button"
-          class="continue-card"
-          @click="playTrackList(recentTracks, idx)"
-        >
-          <CoverImage :src="track.cover" :alt="track.title" :size="116" :radius="10" />
-          <div class="continue-title ellipsis">{{ track.title }}</div>
-          <div class="continue-artist ellipsis">{{ track.artist || '未知歌手' }}</div>
-          <span v-if="getXimalayaResumeForTrack(track)" class="badge badge-accent resume-tag">
-            续播 {{ formatTime(getXimalayaResumeForTrack(track)?.positionSec) }}
-          </span>
-        </button>
-      </div>
-    </section>
 
-    <!-- 2.1 私人雷达 (RADAR: personal_radar) -->
-    <section class="home-section">
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm"
+          title="调整首页栏目顺序"
+          @click="navigate({ name: 'settings', section: 'home-order' })"
+        >
+          <Icons name="sort" :size="14" />
+          栏目排序
+        </button>
+
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm"
+          :disabled="anyLoading"
+          title="刷新首页推荐"
+          @click="refreshHome"
+        >
+          <Icons name="refresh" :size="15" :class="{ spin: anyLoading }" />
+          刷新推荐
+        </button>
+      </div>
+    </header>
+
+    <!-- ==================== YouTube 国际首页模式 ==================== -->
+    <template v-if="homeMode === 'international'">
+      <div v-if="ytHome.loading && !ytHome.shelves.length" class="section-state">
+        <Icons name="loader" :size="18" class="spin" />
+        <span>正在加载 YouTube Music 国际首页…</span>
+      </div>
+
+      <div v-else-if="ytHome.error && !ytHome.shelves.length" class="section-error" role="alert">
+        <Icons name="alert" :size="16" />
+        <span class="section-error-text">{{ ytHome.error }}</span>
+        <button type="button" class="btn btn-outline btn-sm" @click="loadYoutubeHome(true)">
+          重试
+        </button>
+      </div>
+
+      <template v-else>
+        <div v-if="ytHome.error" class="section-error" role="alert">
+          <Icons name="alert" :size="16" />
+          <span class="section-error-text">加载更多失败：{{ ytHome.error }}</span>
+          <button
+            type="button"
+            class="btn btn-outline btn-sm"
+            @click="loadYoutubeHome(!ytHome.shelves.length)"
+          >
+            重试
+          </button>
+        </div>
+
+        <template v-for="intSec in internationalOrder" :key="`int_${intSec}`">
+          <!-- 国际精选焦点 -->
+          <section v-if="intSec === 'spotlight' && ytSpotlightItems.length" class="home-section">
+            <div class="section-head">
+              <h2>{{ ytHome.shelves[0]?.title || '国际精选焦点' }}</h2>
+              <span class="badge">YouTube Music · 匿名会话</span>
+            </div>
+            <div class="playlists-grid">
+              <button
+                v-for="(item, idx) in ytSpotlightItems"
+                :key="`yt_spot_${item.kind}_${item.id}_${idx}`"
+                type="button"
+                class="pl-card"
+                @click="handleYoutubeItemClick(item, ytHome.shelves[0])"
+              >
+                <CoverImage :src="item.cover" :alt="item.title" :size="60" :radius="8" />
+                <div class="pl-card-meta">
+                  <div class="pl-card-title">{{ item.title }}</div>
+                  <div class="pl-card-sub ellipsis">
+                    <span class="badge" style="margin-right: 4px">{{ ytKindLabel(item.kind) }}</span>
+                    {{ item.subtitle || 'YouTube Music' }}
+                  </div>
+                </div>
+              </button>
+            </div>
+          </section>
+
+          <!-- 继续播放（国际首页共享本地最近播放） -->
+          <section v-else-if="intSec === 'continue' && recentTracks.length" class="home-section">
+            <div class="section-head">
+              <h2>继续播放</h2>
+              <button
+                type="button"
+                class="btn btn-ghost btn-sm"
+                @click="navigate({ name: 'library', tab: 'recent' })"
+              >
+                查看全部
+              </button>
+            </div>
+            <div class="continue-strip">
+              <button
+                v-for="(track, idx) in recentTracks"
+                :key="`yt_cont_${trackKey(track)}_${idx}`"
+                type="button"
+                class="continue-card"
+                @click="playTrackList(recentTracks, idx)"
+              >
+                <CoverImage :src="track.cover" :alt="track.title" :size="116" :radius="10" />
+                <div class="continue-title ellipsis">{{ track.title }}</div>
+                <div class="continue-artist ellipsis">{{ track.artist || '未知歌手' }}</div>
+              </button>
+            </div>
+          </section>
+
+          <!-- YouTube 推荐栏目流 -->
+          <template v-else-if="intSec === 'feed'">
+            <section
+              v-for="(shelf, sIdx) in ytFeedShelves"
+              :key="`yt_shelf_${sIdx}_${shelf.title}`"
+              class="home-section"
+            >
+              <div class="section-head">
+                <h2>{{ shelf.title || `推荐栏目 ${sIdx + 1}` }}</h2>
+                <span class="badge">{{ shelf.items.length }} 项</span>
+              </div>
+              <div class="playlists-grid">
+                <button
+                  v-for="(item, iIdx) in shelf.items"
+                  :key="`yt_${sIdx}_${item.kind}_${item.id}_${iIdx}`"
+                  type="button"
+                  class="pl-card"
+                  @click="handleYoutubeItemClick(item, shelf)"
+                >
+                  <CoverImage :src="item.cover" :alt="item.title" :size="56" :radius="8" />
+                  <div class="pl-card-meta">
+                    <div class="pl-card-title">{{ item.title }}</div>
+                    <div class="pl-card-sub ellipsis">
+                      <span class="badge" style="margin-right: 4px">{{ ytKindLabel(item.kind) }}</span>
+                      {{ item.subtitle || 'YouTube Music' }}
+                    </div>
+                  </div>
+                </button>
+              </div>
+            </section>
+
+            <div v-if="ytHome.continuation" class="yt-load-more">
+              <button
+                type="button"
+                class="btn btn-outline btn-sm"
+                :disabled="ytHome.loadingMore"
+                @click="loadYoutubeHome(false)"
+              >
+                <Icons v-if="ytHome.loadingMore" name="loader" :size="14" class="spin" />
+                {{ ytHome.loadingMore ? '正在加载更多栏目…' : '加载更多国际推荐栏目' }}
+              </button>
+            </div>
+          </template>
+        </template>
+      </template>
+    </template>
+
+    <!-- ==================== 国内首页模式（严格按 majorOrder 排序） ==================== -->
+    <template v-else>
+      <template v-for="secId in majorOrder" :key="`major_${secId}`">
+        <!-- 1. 继续播放 (CONTINUE) -->
+        <section v-if="secId === 'continue' && recentTracks.length" class="home-section">
+          <div class="section-head">
+            <h2>继续播放</h2>
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm"
+              @click="navigate({ name: 'library', tab: 'recent' })"
+            >
+              查看全部
+            </button>
+          </div>
+          <div class="continue-strip">
+            <button
+              v-for="(track, idx) in recentTracks"
+              :key="`${trackKey(track)}_${idx}`"
+              type="button"
+              class="continue-card"
+              @click="playTrackList(recentTracks, idx)"
+            >
+              <CoverImage :src="track.cover" :alt="track.title" :size="116" :radius="10" />
+              <div class="continue-title ellipsis">{{ track.title }}</div>
+              <div class="continue-artist ellipsis">{{ track.artist || '未知歌手' }}</div>
+              <span v-if="getXimalayaResumeForTrack(track)" class="badge badge-accent resume-tag">
+                续播 {{ formatTime(getXimalayaResumeForTrack(track)?.positionSec) }}
+              </span>
+            </button>
+          </div>
+        </section>
+
+        <!-- 2. 雷达与每日推荐组 (RADAR，按 radarOrder 排序) -->
+        <template v-else-if="secId === 'radar'">
+          <template v-for="radarId in radarOrder" :key="`radar_${radarId}`">
+            <!-- 2.1 私人雷达 -->
+            <section v-if="radarId === 'personal_radar'" class="home-section">
       <div class="section-head">
         <h2>私人雷达</h2>
         <div class="section-ops">
@@ -818,28 +1129,30 @@ onMounted(() => {
       <div v-else class="section-state">
         <span>暂无私人雷达曲目，登录网易云账号后体验更佳。</span>
       </div>
+    </section>
 
-      <!-- 2.2 雷达歌单 (RADAR: radar_playlists) -->
-      <div class="sub-block">
-        <h3 class="sub-title">雷达歌单</h3>
-        <div class="radar-strip">
-          <button
-            v-for="item in RADAR_PLAYLISTS"
-            :key="item.id"
-            type="button"
-            class="radar-card"
-            @click="openNeteasePlaylist(item.id, item.title)"
-          >
-            <span class="radar-badge">雷达</span>
-            <span class="radar-name">{{ item.title }}</span>
-            <span class="radar-source">网易云官方</span>
-          </button>
-        </div>
+    <!-- 2.2 雷达歌单 (RADAR: radar_playlists) -->
+    <section v-else-if="radarId === 'radar_playlists'" class="home-section">
+      <div class="section-head">
+        <h2>雷达歌单</h2>
+      </div>
+      <div class="radar-strip">
+        <button
+          v-for="item in RADAR_PLAYLISTS"
+          :key="item.id"
+          type="button"
+          class="radar-card"
+          @click="openNeteasePlaylist(item.id, item.title)"
+        >
+          <span class="radar-badge">雷达</span>
+          <span class="radar-name">{{ item.title }}</span>
+          <span class="radar-source">网易云官方</span>
+        </button>
       </div>
     </section>
 
     <!-- 2.3 每日推荐 (RADAR: daily_recommend，需网易云登录) -->
-    <section class="home-section">
+    <section v-else-if="radarId === 'daily_recommend'" class="home-section">
       <div class="section-head">
         <h2>每日推荐</h2>
         <div class="section-ops">
@@ -966,7 +1279,7 @@ onMounted(() => {
     </section>
 
     <!-- 2.4 私人 FM (RADAR: private_fm，需网易云登录) -->
-    <section class="home-section">
+    <section v-else-if="radarId === 'private_fm'" class="home-section">
       <div class="section-head">
         <h2>私人 FM</h2>
         <div class="section-ops">
@@ -1101,15 +1414,17 @@ onMounted(() => {
         </button>
       </div>
     </section>
+          </template>
+        </template>
 
-    <!-- 3. 热力与榜单 (TRENDING)：热力飙升 / 推荐新歌 / 热歌榜 / 新歌榜 -->
-    <section class="home-section">
+    <!-- 3. 热力与榜单 (TRENDING)：按 orderedTrendingTabs 排序 -->
+    <section v-else-if="secId === 'trending'" class="home-section">
       <div class="section-head wrap">
         <div class="section-title-tabs">
           <h2>热力与榜单</h2>
           <div class="inline-tabs" role="tablist" aria-label="热力与榜单分类">
             <button
-              v-for="tab in TRENDING_TABS"
+              v-for="tab in orderedTrendingTabs"
               :key="tab.id"
               type="button"
               role="tab"
@@ -1123,6 +1438,13 @@ onMounted(() => {
         </div>
 
         <div class="section-ops">
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm"
+            @click="navigate({ name: 'discover', tab: 'charts' })"
+          >
+            全部榜单
+          </button>
           <button
             v-if="activeTrendingState.items.length > PREVIEW_LIMIT"
             type="button"
@@ -1231,14 +1553,14 @@ onMounted(() => {
       </div>
     </section>
 
-    <!-- 4. 推荐歌单 (RECOMMENDED)：为你推荐 / 每日推荐歌单 / 精品歌单 / 热门歌单 / ACG 歌单 -->
-    <section class="home-section">
+    <!-- 4. 推荐歌单 (RECOMMENDED)：按 orderedRecommendedTabs 排序 -->
+    <section v-else-if="secId === 'recommended'" class="home-section">
       <div class="section-head wrap">
         <div class="section-title-tabs">
           <h2>推荐歌单</h2>
           <div class="inline-tabs" role="tablist" aria-label="推荐歌单分类">
             <button
-              v-for="tab in RECOMMENDED_TABS"
+              v-for="tab in orderedRecommendedTabs"
               :key="tab.id"
               type="button"
               role="tab"
@@ -1253,6 +1575,13 @@ onMounted(() => {
         </div>
 
         <div class="section-ops">
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm"
+            @click="navigate({ name: 'discover', tab: 'square' })"
+          >
+            歌单广场
+          </button>
           <button
             v-if="activeRecommendedState.items.length > PREVIEW_LIMIT"
             type="button"
@@ -1364,6 +1693,8 @@ onMounted(() => {
       </div>
     </section>
 
+    <!-- 5. Bilibili 板块 (BILIBILI) -->
+    <template v-else-if="secId === 'bilibili'">
     <!-- 5.1 Bilibili 音乐榜 (BILIBILI: 热门榜 / 原创榜) -->
     <section class="home-section">
       <div class="section-head wrap">
@@ -1606,6 +1937,9 @@ onMounted(() => {
         </button>
       </div>
     </section>
+    </template>
+      </template>
+    </template>
   </div>
 </template>
 
@@ -1624,6 +1958,49 @@ onMounted(() => {
   gap: 16px;
   padding-bottom: 4px;
   flex-wrap: wrap;
+}
+
+.header-right-ops {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.home-mode-tabs {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--color-muted);
+}
+
+.home-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--color-fg-muted);
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+}
+
+.home-mode-btn:hover {
+  color: var(--color-fg);
+}
+
+.home-mode-btn.active {
+  background: var(--color-card);
+  color: var(--color-fg);
+  font-weight: 600;
+}
+
+.yt-load-more {
+  display: flex;
+  justify-content: center;
+  padding: 6px 0 10px;
 }
 
 .home-title {

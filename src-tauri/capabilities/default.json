@@ -4,6 +4,7 @@
   "description": "Echo PC main window",
   "windows": ["main"],
   "permissions": [
+    "allow-echo-media",
     "core:window:allow-minimize",
     "core:window:allow-toggle-maximize",
     "core:window:allow-is-maximized",

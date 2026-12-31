@@ -9,8 +9,8 @@
  * 5. 播放与歌词（默认音质、逐字歌词优先、喜马拉雅断点续播）
  * 6. 数据与运行环境（Tauri / 网页预览提示、导出本地歌单 JSON、清理搜索历史）
  */
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
-import type { PlatformId, SourceScript } from '../../core';
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue';
+import type { HomeGroup, PlatformId, SourceScript } from '../../core';
 import {
   appStore,
   clearSearchHistory,
@@ -25,10 +25,14 @@ import {
   logoutPlatformAccount,
   openAccountQrModal,
   refreshAccounts,
+  refreshAllLoggedInProfiles,
+  refreshPlatformAccountProfile,
   refreshSources,
+  resetHomeSectionOrder,
   savePlatformAccount,
   showToast,
   THEME_PRESETS,
+  updateHomeSectionOrder,
   updateSettings,
   type AudioQualityPref,
   type ColorModePref,
@@ -60,6 +64,68 @@ const inspectingSource = ref<SourceScript | null>(null);
 
 const sourceSelecting = ref(false);
 const selectedSourceIds = ref<Set<string>>(new Set());
+const avatarFailedMap = reactive<Record<string, boolean>>({});
+const activeOrderGroup = ref<HomeGroup>('major');
+
+const HOME_ORDER_GROUPS: { id: HomeGroup; label: string; desc: string }[] = [
+  { id: 'major', label: '国内首页主栏目', desc: '调整首页五大板块的上下展示顺序' },
+  { id: 'radar', label: '私人雷达分组', desc: '调整私人雷达、雷达歌单、每日推荐、私人 FM 顺序' },
+  { id: 'trending', label: '热力与榜单标签', desc: '调整热力飙升、推荐新歌、热歌榜、新歌榜顺序' },
+  { id: 'recommended', label: '推荐歌单标签', desc: '调整为你推荐、每日推荐歌单、精品/热门/ACG 歌单顺序' },
+  { id: 'international', label: '国际首页主栏目', desc: '调整 YouTube 国际首页的焦点、继续播放与推荐流顺序' },
+  { id: 'feed', label: '国际推荐流类型', desc: '调整国际首页中单曲、歌单、专辑、歌手卡片的优先顺序' },
+];
+
+const HOME_SECTION_LABELS: Record<string, string> = {
+  continue: '继续播放',
+  radar: '私人雷达与每日推荐',
+  trending: '热力与榜单',
+  recommended: '推荐歌单',
+  bilibili: 'Bilibili 音乐榜与热门',
+  personal_radar: '私人雷达',
+  radar_playlists: '雷达歌单',
+  daily_recommend: '每日推荐',
+  private_fm: '私人 FM',
+  top_soaring: '热力飙升',
+  personalized_new_songs: '推荐新歌',
+  top_hot: '热歌榜',
+  top_new: '新歌榜',
+  personalized: '为你推荐',
+  daily_resource: '每日推荐歌单',
+  high_quality: '精品歌单',
+  hot_playlists: '热门歌单',
+  acg_playlists: 'ACG 歌单',
+  spotlight: '国际精选焦点',
+  feed: 'YouTube 推荐栏目流',
+  track: '单曲',
+  playlist: '歌单',
+  album: '专辑',
+  artist: '歌手 / 艺人',
+};
+
+const currentOrderItems = computed(() => appStore.homeOrders[activeOrderGroup.value] ?? []);
+const currentOrderGroupMeta = computed(
+  () => HOME_ORDER_GROUPS.find((g) => g.id === activeOrderGroup.value) ?? HOME_ORDER_GROUPS[0],
+);
+
+function moveHomeSection(index: number, delta: -1 | 1): void {
+  const list = [...currentOrderItems.value];
+  const nextIndex = index + delta;
+  if (nextIndex < 0 || nextIndex >= list.length) return;
+  const [moved] = list.splice(index, 1);
+  list.splice(nextIndex, 0, moved);
+  updateHomeSectionOrder(activeOrderGroup.value, list);
+}
+
+watch(
+  () => appStore.accounts,
+  () => {
+    for (const k of Object.keys(avatarFailedMap)) {
+      avatarFailedMap[k] = false;
+    }
+  },
+  { deep: true },
+);
 
 const qrPlatforms = computed(() => getQrLoginPlatforms());
 const tauriEnv = computed(() => isTauriRuntime());
@@ -305,16 +371,39 @@ onMounted(() => {
             支持 QQ音乐、酷狗、网易云、哔哩哔哩、喜马拉雅五平台扫码登录与 Cookie 手动导入
           </p>
         </div>
-        <button type="button" class="btn btn-ghost btn-sm" @click="refreshAccounts">
-          <Icons name="refresh" :size="14" />
-          刷新状态
-        </button>
+        <div class="inline-right">
+          <button
+            type="button"
+            class="btn btn-outline btn-sm"
+            :disabled="appStore.refreshingProfiles"
+            @click="refreshAllLoggedInProfiles()"
+          >
+            <Icons name="refresh" :size="14" :class="{ spin: appStore.refreshingProfiles }" />
+            {{ appStore.refreshingProfiles ? '刷新中…' : '刷新全部资料' }}
+          </button>
+          <button type="button" class="btn btn-ghost btn-sm" @click="refreshAccounts">
+            重新读取
+          </button>
+        </div>
       </div>
 
       <div class="accounts-grid">
         <div v-for="p in qrPlatforms" :key="p.id" class="account-tile card-subtle">
           <div class="acc-top">
-            <span class="acc-dot" :style="{ background: getPlatformColor(p.id) }" />
+            <div class="acc-avatar" :style="{ borderColor: getPlatformColor(p.id) }">
+              <img
+                v-if="appStore.accounts[p.id]?.avatar && !avatarFailedMap[p.id]"
+                :src="appStore.accounts[p.id]?.avatar"
+                :alt="appStore.accounts[p.id]?.nickname || p.label"
+                class="acc-avatar-img"
+                referrerpolicy="no-referrer"
+                @error="avatarFailedMap[p.id] = true"
+              />
+              <span v-else-if="appStore.accounts[p.id]?.cookie">
+                {{ (appStore.accounts[p.id]?.nickname || p.label).slice(0, 1).toUpperCase() }}
+              </span>
+              <span v-else class="acc-dot" :style="{ background: getPlatformColor(p.id) }" />
+            </div>
             <div class="acc-info">
               <div class="acc-name">{{ p.label }}</div>
               <div class="acc-status">
@@ -325,6 +414,9 @@ onMounted(() => {
                   </span>
                 </template>
                 <span v-else class="muted">未登录</span>
+              </div>
+              <div v-if="appStore.accountProfileErrors[p.id]" class="acc-profile-err">
+                资料异常：{{ appStore.accountProfileErrors[p.id] }}
               </div>
             </div>
           </div>
@@ -337,6 +429,20 @@ onMounted(() => {
             >
               <Icons name="qr" :size="14" />
               {{ appStore.accounts[p.id]?.cookie ? '重新扫码' : '扫码登录' }}
+            </button>
+            <button
+              v-if="appStore.accounts[p.id]?.cookie"
+              type="button"
+              class="btn btn-outline btn-sm"
+              :disabled="Boolean(appStore.refreshingPlatformProfile[p.id])"
+              @click="refreshPlatformAccountProfile(p.id)"
+            >
+              <Icons
+                name="refresh"
+                :size="13"
+                :class="{ spin: Boolean(appStore.refreshingPlatformProfile[p.id]) }"
+              />
+              刷新资料
             </button>
             <button
               type="button"
@@ -352,6 +458,84 @@ onMounted(() => {
               @click="confirmLogout(p.id)"
             >
               退出
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 1.5 首页栏目排序 -->
+    <section
+      v-if="matchesSection(['首页', '栏目', '排序', '顺序', '推荐', '国际首页', 'YouTube'])"
+      id="settings-home-order"
+      class="card section-card"
+    >
+      <div class="section-title-row">
+        <div>
+          <h2>首页栏目排序</h2>
+          <p class="section-desc">
+            调整国内首页与 YouTube 国际首页各板块的展示顺序，修改后立即在首页生效
+          </p>
+        </div>
+        <button
+          type="button"
+          class="btn btn-outline btn-sm"
+          @click="resetHomeSectionOrder(activeOrderGroup)"
+        >
+          恢复该组默认
+        </button>
+      </div>
+
+      <div class="order-group-tabs" role="tablist" aria-label="首页排序分组">
+        <button
+          v-for="g in HOME_ORDER_GROUPS"
+          :key="g.id"
+          type="button"
+          role="tab"
+          class="chip"
+          :class="{ active: activeOrderGroup === g.id }"
+          :aria-selected="activeOrderGroup === g.id"
+          @click="activeOrderGroup = g.id"
+        >
+          {{ g.label }}
+        </button>
+      </div>
+
+      <p class="section-desc">{{ currentOrderGroupMeta.desc }}</p>
+
+      <div class="order-list">
+        <div
+          v-for="(itemId, idx) in currentOrderItems"
+          :key="`${activeOrderGroup}_${itemId}`"
+          class="order-row card-subtle"
+        >
+          <span class="order-rank tabular">{{ idx + 1 }}</span>
+          <div class="order-label-wrap">
+            <strong>{{ HOME_SECTION_LABELS[itemId] || itemId }}</strong>
+            <span class="order-key tabular">{{ itemId }}</span>
+          </div>
+          <div class="order-ops">
+            <button
+              type="button"
+              class="btn btn-outline btn-sm"
+              :disabled="idx === 0"
+              title="上移"
+              aria-label="上移"
+              @click="moveHomeSection(idx, -1)"
+            >
+              <Icons name="arrow-up" :size="14" />
+              上移
+            </button>
+            <button
+              type="button"
+              class="btn btn-outline btn-sm"
+              :disabled="idx === currentOrderItems.length - 1"
+              title="下移"
+              aria-label="下移"
+              @click="moveHomeSection(idx, 1)"
+            >
+              <Icons name="arrow-down" :size="14" />
+              下移
             </button>
           </div>
         </div>
@@ -1056,6 +1240,82 @@ onMounted(() => {
   width: 10px;
   height: 10px;
   border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.acc-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-strong);
+  background: var(--color-card);
+  color: var(--color-fg);
+  font-size: 14px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.acc-avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.acc-profile-err {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--color-destructive);
+  line-height: 1.4;
+}
+
+.order-group-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.order-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.order-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+}
+
+.order-rank {
+  width: 24px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.order-label-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.order-key {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.order-ops {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   flex-shrink: 0;
 }
 

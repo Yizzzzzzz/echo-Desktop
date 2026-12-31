@@ -351,6 +351,7 @@ test('empty QR data URI is rejected and unknown poll states are errors', async (
 test('Netease QR failures are surfaced instead of waiting indefinitely', async () => {
   const reply = (data: unknown) => ({ body: JSON.stringify(data), cookies: [], status: 200, headers: {} })
   const invoke = vi.fn().mockResolvedValueOnce(reply({ code: 200, unikey: 'key' }))
+    .mockResolvedValueOnce(JSON.stringify({ token: '', cookies: '' }))
     .mockResolvedValueOnce(reply({ code: -462, message: '请求受限' }))
   vi.stubGlobal('__TAURI_INTERNALS__', { invoke })
   const login = await startQrLogin('netease')

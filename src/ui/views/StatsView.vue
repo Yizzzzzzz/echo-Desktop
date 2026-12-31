@@ -7,7 +7,7 @@
  */
 import { computed, ref } from 'vue';
 import { getStats, player, type Track } from '../../core';
-import { appStore, clearLocalPlayEvents, playTrackList, trackKey } from '../state/appStore';
+import { appStore, clearAllListeningStats, playTrackList, trackKey } from '../state/appStore';
 import {
   formatListeningDuration,
   formatTime,
@@ -122,6 +122,7 @@ const stats = computed(() => {
       byTrack: raw.byTrack ?? ({} as Record<string, BucketTotals>),
       byDay: raw.byDay ?? ({} as Record<string, BucketTotals>),
       byHour: raw.byHour ?? ({} as Record<string, BucketTotals>),
+      byWeekday: raw.byWeekday ?? ({} as Record<string, BucketTotals>),
     };
   } catch {
     return {
@@ -132,8 +133,23 @@ const stats = computed(() => {
       byTrack: {} as Record<string, BucketTotals>,
       byDay: {} as Record<string, BucketTotals>,
       byHour: {} as Record<string, BucketTotals>,
+      byWeekday: {} as Record<string, BucketTotals>,
     };
   }
+});
+
+const hasAnyStats = computed(() => {
+  const s = stats.value;
+  return (
+    s.totalPlays > 0 ||
+    s.totalSeconds > 0 ||
+    Object.keys(s.byTrack).length > 0 ||
+    Object.keys(s.byDay).length > 0 ||
+    Object.keys(s.byHour).length > 0 ||
+    Object.keys(s.byWeekday).length > 0 ||
+    Object.keys(s.byPlatform).length > 0 ||
+    appStore.playEvents.length > 0
+  );
 });
 
 const todayKey = computed(() => {
@@ -206,24 +222,35 @@ const activeDayDetail = computed(() => {
   return dayRangeTotals.value.peak;
 });
 
-// 2a) 按星期分布（优先聚合 byDay 持久化分桶，若旧版本尚无 byDay 则回退到本地事件明细）
+// 2a) 按星期分布（优先直接读取 core getStats().byWeekday，周一为 0；若为空再回退 byDay / 本地事件）
 const weekdayAggregation = computed(() => {
   const buckets = Array.from({ length: 7 }, () => ({ plays: 0, seconds: 0 }));
-  let hasByDayData = false;
+  let hasBucketData = false;
 
-  for (const [key, raw] of Object.entries(stats.value.byDay)) {
-    const idx = parseDateKeyWeekday(key);
-    if (idx == null) continue;
-    const b = safeBucket(raw);
+  for (let i = 0; i < 7; i++) {
+    const b = safeBucket(stats.value.byWeekday[String(i)]);
     if (b.seconds > 0 || b.plays > 0) {
-      hasByDayData = true;
-      buckets[idx].plays += b.plays;
-      buckets[idx].seconds += b.seconds;
+      hasBucketData = true;
+      buckets[i].plays += b.plays;
+      buckets[i].seconds += b.seconds;
+    }
+  }
+
+  if (!hasBucketData) {
+    for (const [key, raw] of Object.entries(stats.value.byDay)) {
+      const idx = parseDateKeyWeekday(key);
+      if (idx == null) continue;
+      const b = safeBucket(raw);
+      if (b.seconds > 0 || b.plays > 0) {
+        hasBucketData = true;
+        buckets[idx].plays += b.plays;
+        buckets[idx].seconds += b.seconds;
+      }
     }
   }
 
   let fromLegacyEvents = false;
-  if (!hasByDayData && appStore.playEvents.length > 0) {
+  if (!hasBucketData && appStore.playEvents.length > 0) {
     fromLegacyEvents = true;
     for (const ev of appStore.playEvents) {
       const d = new Date(ev.playedAt);
@@ -473,7 +500,10 @@ function getRecentTrackStats(track: Track): BucketTotals | null {
 }
 
 function executeClearEvents(): void {
-  clearLocalPlayEvents();
+  clearAllListeningStats();
+  selectedDayKey.value = null;
+  selectedWeekday.value = null;
+  selectedHour.value = null;
   clearStep.value = 0;
 }
 </script>
@@ -488,13 +518,13 @@ function executeClearEvents(): void {
         </p>
       </div>
       <button
-        v-if="appStore.playEvents.length"
+        v-if="hasAnyStats"
         type="button"
         class="btn btn-outline btn-sm"
         @click="clearStep = 1"
       >
         <Icons name="trash" :size="15" />
-        清空事件明细
+        清空听歌统计
       </button>
     </header>
 
@@ -930,7 +960,7 @@ function executeClearEvents(): void {
       </section>
     </div>
 
-    <!-- 三步确认清空本地事件明细弹窗 -->
+    <!-- 三步确认真实清空听歌统计弹窗 -->
     <Teleport to="body">
       <div v-if="clearStep > 0" class="modal-backdrop" @click.self="clearStep = 0">
         <div class="modal-panel" style="max-width: 420px">
@@ -938,9 +968,9 @@ function executeClearEvents(): void {
             <h3 class="modal-title">
               {{
                 clearStep === 1
-                  ? '清空事件明细'
+                  ? '清空全部听歌统计'
                   : clearStep === 2
-                    ? '再次确认'
+                    ? '再次确认清空'
                     : '最后确认'
               }}
             </h3>
@@ -950,13 +980,13 @@ function executeClearEvents(): void {
           </div>
           <div class="modal-body">
             <p v-if="clearStep === 1" class="confirm-text">
-              将删除本地记录的 {{ appStore.playEvents.length }} 条播放事件明细，此操作不可恢复。是否继续？
+              将清空全部听歌统计数据，包括累计次数与时长、按歌曲/按天/按小时/按星期分桶、各平台统计以及本地事件明细。
             </p>
             <p v-else-if="clearStep === 2" class="confirm-text">
-              注意：核心按天 / 按小时 / 按歌曲的累计分桶统计仍会保留，仅清理本地事件日志。确认继续吗？
+              清空后所有统计图表将归零且不可恢复；「最近播放」曲目列表会被独立保留，正在播放中的未提交时长也会同步截断。确认继续吗？
             </p>
             <p v-else class="confirm-text" style="color: var(--danger)">
-              这是最后一次确认：点击下方按钮后将立即清除本地播放事件明细。
+              这是最后一次确认：点击下方按钮后将立即真实清空全部听歌统计数据（保留最近播放）。
             </p>
           </div>
           <div class="modal-footer">
@@ -978,7 +1008,7 @@ function executeClearEvents(): void {
               我确定
             </button>
             <button v-else type="button" class="btn btn-danger" @click="executeClearEvents">
-              确认清空
+              确认真实清空
             </button>
           </div>
         </div>

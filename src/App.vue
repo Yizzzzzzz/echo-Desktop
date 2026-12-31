@@ -11,6 +11,7 @@ import {
 } from './ui/state/appStore';
 import { toChineseError } from './ui/utils/format';
 import AddToPlaylistModal from './ui/components/AddToPlaylistModal.vue';
+import BiliPartsModal from './ui/components/BiliPartsModal.vue';
 import NowPlayingOverlay from './ui/components/NowPlayingOverlay.vue';
 import PlayerBar from './ui/components/PlayerBar.vue';
 import QrLoginModal from './ui/components/QrLoginModal.vue';
@@ -18,6 +19,9 @@ import QueueDrawer from './ui/components/QueueDrawer.vue';
 import SidebarNav from './ui/components/SidebarNav.vue';
 import ToastHost from './ui/components/ToastHost.vue';
 import TopSearchBar from './ui/components/TopSearchBar.vue';
+import AlbumView from './ui/views/AlbumView.vue';
+import CreatorView from './ui/views/CreatorView.vue';
+import DiscoverView from './ui/views/DiscoverView.vue';
 import HomeView from './ui/views/HomeView.vue';
 import LibraryView from './ui/views/LibraryView.vue';
 import ListenTogetherView from './ui/views/ListenTogetherView.vue';
@@ -34,6 +38,8 @@ const routeStageKey = computed(() => {
   const r = route.value;
   if (r.name === 'playlist') return `playlist:${r.playlistId}`;
   if (r.name === 'remote-playlist') return `remote:${r.playlist.platform}:${r.playlist.id}`;
+  if (r.name === 'creator') return `creator:${r.platform}:${r.id}`;
+  if (r.name === 'album') return `album:${r.platform}:${r.id}`;
   return r.name;
 });
 
@@ -57,6 +63,8 @@ function handleGlobalShortcuts(e: KeyboardEvent): void {
     if (appStore.qrModalPlatform) {
       appStore.qrModalForceRescan = false;
       appStore.qrModalPlatform = null;
+    } else if (appStore.biliPartsModal) {
+      appStore.biliPartsModal = null;
     } else if (appStore.addToPlaylistTracks) {
       appStore.addToPlaylistTracks = null;
     } else if (appStore.createPlaylistModalOpen) {
@@ -127,6 +135,9 @@ onBeforeUnmount(() => {
       <main id="main-content" class="echo-viewport" tabindex="-1">
         <div :key="routeStageKey" class="view-stage">
           <HomeView v-if="route.name === 'home'" />
+          <DiscoverView v-else-if="route.name === 'discover'" />
+          <CreatorView v-else-if="route.name === 'creator'" />
+          <AlbumView v-else-if="route.name === 'album'" />
           <LibraryView v-else-if="route.name === 'library'" />
           <PlaylistView
             v-else-if="
@@ -151,9 +162,10 @@ onBeforeUnmount(() => {
     <!-- 全屏沉浸播放页与逐字歌词舞台 -->
     <NowPlayingOverlay />
 
-    <!-- 全局弹窗：五平台扫码登录 / 添加到歌单 / 新建歌单 -->
+    <!-- 全局弹窗：五平台扫码登录 / 添加到歌单 / 新建歌单 / B站分P -->
     <QrLoginModal />
     <AddToPlaylistModal />
+    <BiliPartsModal />
 
     <!-- 全局中文提示条 -->
     <ToastHost />

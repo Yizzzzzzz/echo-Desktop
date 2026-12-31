@@ -1,13 +1,19 @@
 <script setup lang="ts">
 /**
  * 歌单 / 我喜欢的音乐 / 收藏歌单 / 喜马拉雅专辑详情页
- * 对照 iOS PlaylistDetailView.swift / XimalayaAlbumView.swift 与 Android PlaylistDetail / XimalayaAlbumDetailScreen：
- * - 喜马拉雅专辑支持「继续收听」断点续播按钮、正/倒序切换、跳集定位，禁止下载提示
- * - 歌单内搜索、多选批量添加/移除、本地歌单重命名与删除
- * - 悬浮圆形「定位当前播放」按钮（LocatePlayingButton）
+ * - 区分「本地收藏（写入 echo.pc.favoritePlaylists.v1）」与「远端平台收藏状态（只读查询 isAccountPlaylistFavorite）」
+ * - 喜马拉雅专辑拉取 ximalayaAlbumInfo（主播跳转、简介、曲目数），支持断点续播、正/倒序、跳集，禁止下载
+ * - 网易云曲目支持同步远端红心（toggleNeteaseRemoteLike）；B站视频支持查看分P
  */
 import { computed, nextTick, ref, watch } from 'vue';
-import { player, playlistTracks, type Track } from '../../core';
+import {
+  isAccountPlaylistFavorite,
+  player,
+  playlistTracks,
+  ximalayaAlbumInfo,
+  type AlbumInfo,
+  type Track,
+} from '../../core';
 import {
   appStore,
   currentRoute,
@@ -16,19 +22,23 @@ import {
   getLatestXimalayaResumeForAlbum,
   getXimalayaResumeForTrack,
   isFavoritePlaylist,
+  isNeteaseRemoteLiked,
   isTrackLiked,
+  navigate,
   playTrackList,
   removeTracksFromPlaylist,
   renameLocalPlaylist,
+  requestDownloadTrack,
   showToast,
-  startDownloadTrack,
   toggleFavoritePlaylist,
   toggleLikeTrack,
+  toggleNeteaseRemoteLike,
   trackKey,
 } from '../state/appStore';
 import {
   formatTime,
   getPlatformLabel,
+  isQrLoginPlatformId,
   isXimalayaPlatform,
   toChineseError,
 } from '../utils/format';
@@ -45,6 +55,13 @@ const showJumpBox = ref(false);
 const remoteTracks = ref<Track[]>([]);
 const remoteLoading = ref(false);
 const remoteError = ref('');
+
+// 远端平台只读收藏状态（与本地收藏明确区分；查询失败绝不解释为 false）
+const remoteFavStatus = ref<'idle' | 'loading' | 'yes' | 'no' | 'error'>('idle');
+const remoteFavError = ref('');
+
+// 喜马拉雅专辑详情（主播、简介等）
+const xmAlbumMeta = ref<AlbumInfo | null>(null);
 
 const multiSelect = ref(false);
 const selectedKeys = ref<Set<string>>(new Set());
@@ -76,8 +93,26 @@ const remoteRef = computed(() =>
 const isXimalayaAlbum = computed(
   () =>
     mode.value === 'remote' &&
-    Boolean(remoteRef.value && (remoteRef.value.isXimalayaAlbum || isXimalayaPlatform(remoteRef.value.platform))),
+    Boolean(
+      remoteRef.value &&
+        (remoteRef.value.isXimalayaAlbum || isXimalayaPlatform(remoteRef.value.platform)),
+    ),
 );
+
+const canCheckRemoteFavorite = computed(() => {
+  if (mode.value !== 'remote' || !remoteRef.value) return false;
+  const p = remoteRef.value.platform;
+  return isQrLoginPlatformId(p) && Boolean(appStore.accounts[p]?.cookie);
+});
+
+const syncedKindBadge = computed(() => {
+  const k = remoteRef.value?.syncedKind;
+  if (!k) return '';
+  if (k === 'liked') return '平台喜欢（只读同步）';
+  if (k === 'created') return '平台自建（只读同步）';
+  if (k === 'favorite') return '平台收藏（只读同步）';
+  return '平台同步（只读）';
+});
 
 const baseTracks = computed<Track[]>(() => {
   if (mode.value === 'liked') return appStore.likedTracks;
@@ -100,11 +135,13 @@ const displayedTracks = computed<Track[]>(() => {
 const headerTitle = computed(() => {
   if (mode.value === 'liked') return '我喜欢的音乐';
   if (mode.value === 'local') return localPlaylist.value?.name ?? '本地歌单';
-  return remoteRef.value?.title ?? '在线歌单';
+  return xmAlbumMeta.value?.title || remoteRef.value?.title || '在线歌单';
 });
 
 const headerCover = computed(() => {
-  if (mode.value === 'remote') return remoteRef.value?.cover || baseTracks.value[0]?.cover;
+  if (mode.value === 'remote') {
+    return xmAlbumMeta.value?.cover || remoteRef.value?.cover || baseTracks.value[0]?.cover;
+  }
   return baseTracks.value[0]?.cover;
 });
 
@@ -112,7 +149,6 @@ const ximalayaResumeCandidate = computed(() => {
   if (!isXimalayaAlbum.value || !remoteRef.value) return null;
   const byAlbum = getLatestXimalayaResumeForAlbum(remoteRef.value.id);
   if (byAlbum) return byAlbum;
-  // 也从已加载分集中查找最近断点
   const candidates = baseTracks.value
     .map((t) => getXimalayaResumeForTrack(t))
     .filter((x): x is NonNullable<typeof x> => Boolean(x && x.positionSec > 5))
@@ -127,12 +163,50 @@ const currentPlayingInVisible = computed(() => {
   return displayedTracks.value.some((t) => trackKey(t) === k);
 });
 
+async function queryRemoteFavoriteStatus(token: number): Promise<void> {
+  if (!remoteRef.value || !canCheckRemoteFavorite.value) {
+    remoteFavStatus.value = 'idle';
+    remoteFavError.value = '';
+    return;
+  }
+  remoteFavStatus.value = 'loading';
+  remoteFavError.value = '';
+  try {
+    const favored = await isAccountPlaylistFavorite(remoteRef.value.platform, remoteRef.value.id);
+    if (token !== loadToken) return;
+    remoteFavStatus.value = favored ? 'yes' : 'no';
+  } catch (err) {
+    if (token !== loadToken) return;
+    remoteFavStatus.value = 'error';
+    remoteFavError.value = toChineseError(err, '远端收藏状态查询失败');
+  }
+}
+
 async function loadRemoteTracks(): Promise<void> {
   if (route.value.name !== 'remote-playlist') return;
   const target = route.value.playlist;
   const token = ++loadToken;
   remoteLoading.value = true;
   remoteError.value = '';
+  xmAlbumMeta.value = null;
+
+  if (canCheckRemoteFavorite.value) {
+    void queryRemoteFavoriteStatus(token);
+  } else {
+    remoteFavStatus.value = 'idle';
+    remoteFavError.value = '';
+  }
+
+  if (target.isXimalayaAlbum || isXimalayaPlatform(target.platform)) {
+    void ximalayaAlbumInfo(target.id)
+      .then((info) => {
+        if (token === loadToken) xmAlbumMeta.value = info;
+      })
+      .catch(() => {
+        // 专辑详情补充失败不影响曲目列表打开
+      });
+  }
+
   try {
     const list = await playlistTracks(target.platform, target.id);
     if (token !== loadToken) return;
@@ -270,6 +344,16 @@ function handleDeletePlaylist(): void {
     deleteLocalPlaylist(localPlaylist.value.id);
   }
 }
+
+function openXmAnchor(): void {
+  if (!xmAlbumMeta.value?.artistId) return;
+  navigate({
+    name: 'creator',
+    platform: 'ximalaya',
+    id: xmAlbumMeta.value.artistId,
+    nameHint: xmAlbumMeta.value.artist,
+  });
+}
 </script>
 
 <template>
@@ -279,7 +363,7 @@ function handleDeletePlaylist(): void {
       <div v-if="mode === 'liked' && !headerCover" class="liked-hero-cover">
         <Icons name="heart-filled" :size="48" />
       </div>
-      <CoverImage v-else :src="headerCover" :alt="headerTitle" :size="148" :radius="16" />
+      <CoverImage v-else :src="headerCover" :alt="headerTitle" :size="148" :radius="14" />
 
       <div class="pl-header-info">
         <div class="pl-badges">
@@ -294,7 +378,10 @@ function handleDeletePlaylist(): void {
                     : `${getPlatformLabel(remoteRef?.platform)}歌单`
             }}
           </span>
-          <span class="badge">{{ baseTracks.length }} 首</span>
+          <span v-if="syncedKindBadge" class="badge">{{ syncedKindBadge }}</span>
+          <span class="badge">
+            {{ baseTracks.length || xmAlbumMeta?.trackCount || remoteRef?.trackCount || 0 }} 首
+          </span>
           <span v-if="isXimalayaAlbum" class="badge badge-warning">
             禁止下载与音频缓存 · 支持断点续播
           </span>
@@ -313,9 +400,38 @@ function handleDeletePlaylist(): void {
         </div>
         <h1 v-else class="pl-title">{{ headerTitle }}</h1>
 
+        <!-- 喜马拉雅主播与简介 -->
+        <div v-if="xmAlbumMeta" class="xm-meta-block">
+          <button
+            v-if="xmAlbumMeta.artistId"
+            type="button"
+            class="xm-anchor-link"
+            @click="openXmAnchor"
+          >
+            <Icons name="user" :size="13" />
+            <span>主播：{{ xmAlbumMeta.artist || '查看主页' }}</span>
+          </button>
+          <span v-else-if="xmAlbumMeta.artist" class="muted">主播：{{ xmAlbumMeta.artist }}</span>
+          <p v-if="xmAlbumMeta.description" class="xm-desc">{{ xmAlbumMeta.description }}</p>
+        </div>
+
         <p v-if="ximalayaResumeCandidate" class="resume-hint">
           上次收听：{{ ximalayaResumeCandidate.title }}（{{ formatTime(ximalayaResumeCandidate.positionSec) }}）
         </p>
+
+        <!-- 远端平台收藏状态（只读，与本地收藏明确分离） -->
+        <div v-if="canCheckRemoteFavorite && remoteFavStatus !== 'idle'" class="remote-fav-row">
+          <span v-if="remoteFavStatus === 'loading'" class="badge">正在查询平台收藏状态…</span>
+          <span v-else-if="remoteFavStatus === 'yes'" class="badge badge-success">
+            平台账号已收藏（只读）
+          </span>
+          <span v-else-if="remoteFavStatus === 'no'" class="badge">
+            未在平台账号收藏（只读）
+          </span>
+          <span v-else-if="remoteFavStatus === 'error'" class="badge badge-danger" :title="remoteFavError">
+            平台收藏状态查询失败：{{ remoteFavError }}
+          </span>
+        </div>
 
         <div class="pl-action-bar">
           <button
@@ -332,13 +448,14 @@ function handleDeletePlaylist(): void {
             v-if="mode === 'remote' && remoteRef"
             type="button"
             class="btn btn-tonal"
+            title="保存到本设备收藏歌单列表，不影响第三方平台远端状态"
             @click="toggleFavoritePlaylist(remoteRef)"
           >
             <Icons
               :name="isFavoritePlaylist(remoteRef.platform, remoteRef.id) ? 'heart-filled' : 'heart'"
               :size="16"
             />
-            {{ isFavoritePlaylist(remoteRef.platform, remoteRef.id) ? '已收藏歌单' : '收藏歌单' }}
+            {{ isFavoritePlaylist(remoteRef.platform, remoteRef.id) ? '已本地收藏' : '本地收藏' }}
           </button>
 
           <button
@@ -545,16 +662,33 @@ function handleDeletePlaylist(): void {
           <span class="badge">{{ getPlatformLabel(track.platform) }}</span>
         </div>
 
-        <div class="muted" style="font-variant-numeric: tabular-nums">
-          {{ formatTime(track.durationSec) }}
-        </div>
+        <div class="muted tabular">{{ formatTime(track.durationSec) }}</div>
 
         <div class="track-actions">
+          <button
+            v-if="track.platform === 'bilibili' && /^BV/i.test(track.platformId)"
+            type="button"
+            class="btn-icon"
+            title="查看视频分P"
+            @click="appStore.biliPartsModal = { bvid: track.platformId, title: track.title }"
+          >
+            <Icons name="layers" :size="15" />
+          </button>
+          <button
+            v-if="track.platform === 'netease' && appStore.accounts.netease?.cookie"
+            type="button"
+            class="btn-icon"
+            :class="{ active: isNeteaseRemoteLiked(track) }"
+            :title="isNeteaseRemoteLiked(track) ? '取消网易云红心（同步远端）' : '同步到网易云红心'"
+            @click="toggleNeteaseRemoteLike(track)"
+          >
+            <Icons name="cloud" :size="14" />
+          </button>
           <button
             type="button"
             class="btn-icon"
             :class="{ active: isTrackLiked(track) }"
-            :title="isTrackLiked(track) ? '取消喜欢' : '喜欢'"
+            :title="isTrackLiked(track) ? '取消本地喜欢' : '加入本地喜欢'"
             @click="toggleLikeTrack(track)"
           >
             <Icons :name="isTrackLiked(track) ? 'heart-filled' : 'heart'" :size="15" />
@@ -580,7 +714,7 @@ function handleDeletePlaylist(): void {
             type="button"
             class="btn-icon"
             title="下载"
-            @click="startDownloadTrack(track)"
+            @click="requestDownloadTrack(track)"
           >
             <Icons name="download" :size="15" />
           </button>
@@ -659,6 +793,44 @@ function handleDeletePlaylist(): void {
   font-size: 24px;
   font-weight: 700;
   line-height: 1.25;
+}
+
+.xm-meta-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-start;
+}
+
+.xm-anchor-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.xm-anchor-link:hover {
+  text-decoration: underline;
+}
+
+.xm-desc {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.remote-fav-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .rename-row {

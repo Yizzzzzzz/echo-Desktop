@@ -1,21 +1,39 @@
 import { reactive, ref, watch } from 'vue';
 import {
+  cancelDownload,
+  clearListeningBuckets,
   deleteSources,
+  discoverLanRooms,
   downloadTrack,
   getAccounts,
+  getHomeSectionOrder,
   getStats,
+  homeSectionDefaults,
   importSource,
+  joinLanTogether,
   joinTogether,
   listSources,
   loadJSON,
+  neteaseLikedSongIds,
+  openDownloadDirectory,
+  playDownloaded,
   player,
   probeSources,
+  refreshAccountProfile,
+  refreshMissingAccountProfiles,
   removeAccount,
   restoreDefaultSources,
   saveAccount,
   saveJSON,
+  setHomeSectionOrder,
+  setNeteaseSongLiked,
   setSourceEnabled,
+  syncAccountPlaylists,
+  type AccountPlaylist,
   type AccountState,
+  type HomeGroup,
+  type LanEvent,
+  type LanRoom,
   type PlatformId,
   type Playlist,
   type SourceScript,
@@ -25,7 +43,12 @@ import { clearLegacyResumes, clearRecent, trackIdentity } from '../../core/store
 import { onSourcesChanged } from '../../core/sources';
 import { resumable } from '../../core/player';
 import { extractCoverAccent, type ExtractedAccent } from '../utils/coverColor';
-import { getQrLoginPlatforms, isXimalayaPlatform, toChineseError } from '../utils/format';
+import {
+  getPlatformLabel,
+  getQrLoginPlatforms,
+  isXimalayaPlatform,
+  toChineseError,
+} from '../utils/format';
 
 export type GlassThemeId = 'midnight' | 'oled' | 'light';
 
@@ -93,6 +116,7 @@ export interface RemotePlaylistRef {
   cover?: string;
   trackCount?: number;
   isXimalayaAlbum?: boolean;
+  syncedKind?: AccountPlaylist['kind'];
 }
 
 export type RouteTarget =
@@ -101,17 +125,41 @@ export type RouteTarget =
   | { name: 'liked' }
   | { name: 'playlist'; playlistId: string }
   | { name: 'remote-playlist'; playlist: RemotePlaylistRef }
+  | { name: 'discover'; tab?: 'square' | 'charts' }
+  | {
+      name: 'creator';
+      platform: 'netease' | 'bilibili' | 'ximalaya';
+      id: string;
+      nameHint?: string;
+      avatarHint?: string;
+    }
+  | {
+      name: 'album';
+      platform: 'netease';
+      id: string;
+      titleHint?: string;
+      coverHint?: string;
+    }
   | { name: 'together' }
   | { name: 'stats' }
   | { name: 'settings'; section?: string };
 
 export interface DownloadRecord {
   id: string;
+  transferId?: string;
   track: Track;
-  status: 'downloading' | 'done' | 'error';
+  status: 'downloading' | 'done' | 'error' | 'cancelled';
+  cancelling?: boolean;
   savedPath?: string;
   error?: string;
   updatedAt: number;
+}
+
+export interface SyncedPlaylistBucket {
+  items: AccountPlaylist[];
+  loading: boolean;
+  error: string;
+  syncedAt: number;
 }
 
 export interface XimalayaResumeEntry {
@@ -220,6 +268,31 @@ let toastSeq = 1;
 let togetherLogSeq = 1;
 let initialized = false;
 let togetherConn: { send: (e: any) => void; close: () => void } | null = null;
+let lanConn: {
+  close(): void;
+  control(type: 'play' | 'pause' | 'next' | 'previous' | 'seek' | 'sync', seconds?: number): void;
+} | null = null;
+const playlistSyncTokens: Record<string, number> = {};
+
+function createTransferId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `dl_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function loadAllHomeOrders(): Record<HomeGroup, string[]> {
+  const groups = Object.keys(homeSectionDefaults) as HomeGroup[];
+  const out = {} as Record<HomeGroup, string[]>;
+  for (const g of groups) {
+    try {
+      out[g] = getHomeSectionOrder(g);
+    } catch {
+      out[g] = [...homeSectionDefaults[g]];
+    }
+  }
+  return out;
+}
 function quality() {
   const pref = appStore.settings.audioQuality;
   return pref === 'standard' ? '128k' : pref === 'lossless' ? 'flac' : '320k';
@@ -248,6 +321,7 @@ export const appStore = reactive({
   qrModalForceRescan: false,
   addToPlaylistTracks: null as Track[] | null,
   createPlaylistModalOpen: false,
+  biliPartsModal: null as { bvid: string; title: string } | null,
 
   // 持久化设置
   settings: loadInitialSettings(),
@@ -268,6 +342,13 @@ export const appStore = reactive({
 
   // 核心账号与音源响应式镜像
   accounts: {} as Record<string, AccountState>,
+  accountProfileErrors: {} as Record<string, string>,
+  refreshingProfiles: false,
+  refreshingPlatformProfile: {} as Record<string, boolean>,
+  syncedPlaylists: {} as Record<string, SyncedPlaylistBucket>,
+  neteaseRemoteLikedIds: [] as string[],
+  neteaseRemoteLikedLoaded: false,
+  homeOrders: loadAllHomeOrders(),
   sources: [] as SourceScript[],
   sourcesBusy: false,
   sourcesProbing: false,
@@ -276,7 +357,7 @@ export const appStore = reactive({
   // 统计刷新版本
   statsVersion: 0,
 
-  // 一起听状态
+  // 一起听状态（云房间）
   together: {
     connected: false,
     connecting: false,
@@ -287,6 +368,30 @@ export const appStore = reactive({
     allowListenerControl: true,
     joinSecret: '',
     members: [] as TogetherMember[],
+    error: '',
+    notice: '',
+    logs: [] as TogetherLogItem[],
+  },
+
+  // 局域网一起听状态（LAN）
+  lanTogether: {
+    discovering: false,
+    discoveredOnce: false,
+    discoverError: '',
+    rooms: [] as LanRoom[],
+    status: 'idle' as
+      | 'idle'
+      | 'connecting'
+      | 'syncing'
+      | 'connected'
+      | 'reconnecting'
+      | 'closed'
+      | 'error',
+    address: '',
+    roomId: '',
+    nickname: '',
+    members: [] as string[],
+    queue: [] as Track[],
     error: '',
     notice: '',
     logs: [] as TogetherLogItem[],
@@ -489,7 +594,12 @@ export function openAccountQrModal(
 export function savePlatformAccount(account: AccountState): void {
   try {
     saveAccount(account);
+    delete appStore.accountProfileErrors[account.platform];
     refreshAccounts();
+    void syncPlatformPlaylists(account.platform, { silent: true });
+    if (account.platform === 'netease') {
+      void syncNeteaseRemoteLikedIds();
+    }
   } catch (err) {
     showToast(`保存账号失败：${toChineseError(err)}`, 'error');
     throw err;
@@ -499,6 +609,13 @@ export function savePlatformAccount(account: AccountState): void {
 export function logoutPlatformAccount(platform: PlatformId): void {
   try {
     removeAccount(platform);
+    delete appStore.accountProfileErrors[platform];
+    playlistSyncTokens[platform] = (playlistSyncTokens[platform] ?? 0) + 1;
+    delete appStore.syncedPlaylists[platform];
+    if (platform === 'netease') {
+      appStore.neteaseRemoteLikedIds = [];
+      appStore.neteaseRemoteLikedLoaded = false;
+    }
     refreshAccounts();
     showToast('已退出该平台账号并清除本地凭据', 'success');
   } catch (err) {
@@ -506,8 +623,244 @@ export function logoutPlatformAccount(platform: PlatformId): void {
   }
 }
 
+export async function refreshPlatformAccountProfile(
+  platform: PlatformId,
+  opts?: { silent?: boolean },
+): Promise<AccountState | null> {
+  if (!appStore.accounts[platform]?.cookie) return null;
+  if (appStore.refreshingPlatformProfile[platform]) return null;
+  appStore.refreshingPlatformProfile[platform] = true;
+  try {
+    const updated = await refreshAccountProfile(platform);
+    delete appStore.accountProfileErrors[platform];
+    refreshAccounts();
+    if (!opts?.silent) {
+      showToast(`${getPlatformLabel(platform)}账号资料已更新`, 'success');
+    }
+    return updated;
+  } catch (err) {
+    // core 契约：有效部分可能已保存但缺字段仍会抛错，需重新读取最新账号状态
+    refreshAccounts();
+    const msg = toChineseError(err, '刷新账号资料失败');
+    appStore.accountProfileErrors[platform] = msg;
+    if (!opts?.silent) {
+      showToast(`${getPlatformLabel(platform)}刷新资料失败：${msg}`, 'error', 4800);
+    }
+    return null;
+  } finally {
+    appStore.refreshingPlatformProfile[platform] = false;
+  }
+}
+
+export async function runStartupProfileRefresh(): Promise<void> {
+  if (appStore.refreshingProfiles) return;
+  const loggedIn = Object.values(appStore.accounts).filter((a) => a && a.cookie);
+  if (!loggedIn.length) return;
+  appStore.refreshingProfiles = true;
+  try {
+    const results = await refreshMissingAccountProfiles();
+    refreshAccounts();
+    if (!results.length) return;
+    const failed: string[] = [];
+    for (const item of results) {
+      if (item.error) {
+        const msg = toChineseError(item.error, '获取头像或昵称失败');
+        appStore.accountProfileErrors[item.platform] = msg;
+        failed.push(`${getPlatformLabel(item.platform)}（${msg}）`);
+      } else {
+        delete appStore.accountProfileErrors[item.platform];
+      }
+    }
+    if (failed.length) {
+      showToast(`部分账号资料补拉失败：${failed.join('；')}`, 'error', 5600);
+    }
+  } catch (err) {
+    showToast(`自动补拉账号资料失败：${toChineseError(err)}`, 'error', 4800);
+  } finally {
+    appStore.refreshingProfiles = false;
+  }
+}
+
+export async function refreshAllLoggedInProfiles(): Promise<void> {
+  if (appStore.refreshingProfiles) return;
+  const loggedPlatforms = getQrLoginPlatforms()
+    .map((p) => p.id)
+    .filter((id) => Boolean(appStore.accounts[id]?.cookie));
+  if (!loggedPlatforms.length) {
+    showToast('当前没有已登录的平台账号', 'info');
+    return;
+  }
+  appStore.refreshingProfiles = true;
+  try {
+    const failed: string[] = [];
+    await Promise.all(
+      loggedPlatforms.map(async (platform) => {
+        const acc = await refreshPlatformAccountProfile(platform, { silent: true });
+        if (!acc && appStore.accountProfileErrors[platform]) {
+          failed.push(`${getPlatformLabel(platform)}（${appStore.accountProfileErrors[platform]}）`);
+        }
+      }),
+    );
+    if (failed.length) {
+      showToast(`部分账号资料刷新失败：${failed.join('；')}`, 'error', 5600);
+    } else {
+      showToast(`已刷新 ${loggedPlatforms.length} 个平台账号资料`, 'success');
+    }
+  } finally {
+    appStore.refreshingProfiles = false;
+  }
+}
+
+export async function syncPlatformPlaylists(
+  platform: PlatformId,
+  opts?: { silent?: boolean },
+): Promise<AccountPlaylist[]> {
+  if (!appStore.accounts[platform]?.cookie) {
+    delete appStore.syncedPlaylists[platform];
+    return [];
+  }
+  const token = (playlistSyncTokens[platform] ?? 0) + 1;
+  playlistSyncTokens[platform] = token;
+  const existing = appStore.syncedPlaylists[platform];
+  const bucket: SyncedPlaylistBucket = existing
+    ? existing
+    : reactive<SyncedPlaylistBucket>({ items: [], loading: false, error: '', syncedAt: 0 });
+  appStore.syncedPlaylists[platform] = bucket;
+  bucket.loading = true;
+  bucket.error = '';
+
+  try {
+    const list = await syncAccountPlaylists(platform);
+    if (playlistSyncTokens[platform] !== token || !appStore.accounts[platform]?.cookie) {
+      return [];
+    }
+    bucket.items = list;
+    bucket.error = '';
+    bucket.syncedAt = Date.now();
+    if (!opts?.silent) {
+      showToast(`${getPlatformLabel(platform)}已同步 ${list.length} 个歌单`, 'success');
+    }
+    return list;
+  } catch (err) {
+    if (playlistSyncTokens[platform] !== token || !appStore.accounts[platform]?.cookie) {
+      return [];
+    }
+    // 契约：不覆盖上一次有效列表，如实保留错误
+    const msg = toChineseError(err, '同步平台歌单失败');
+    bucket.error = msg;
+    if (!opts?.silent) {
+      showToast(`${getPlatformLabel(platform)}歌单同步失败：${msg}`, 'error', 4800);
+    }
+    return bucket.items;
+  } finally {
+    if (playlistSyncTokens[platform] === token) {
+      bucket.loading = false;
+    }
+  }
+}
+
+export async function syncAllLoggedInPlaylists(opts?: { silent?: boolean }): Promise<void> {
+  const loggedPlatforms = getQrLoginPlatforms()
+    .map((p) => p.id)
+    .filter((id) => Boolean(appStore.accounts[id]?.cookie));
+  if (!loggedPlatforms.length) {
+    if (!opts?.silent) showToast('暂无已登录平台可同步歌单', 'info');
+    return;
+  }
+  await Promise.allSettled(
+    loggedPlatforms.map((platform) => syncPlatformPlaylists(platform, { silent: true })),
+  );
+  if (!opts?.silent) {
+    const errors = loggedPlatforms
+      .map((p) => (appStore.syncedPlaylists[p]?.error ? getPlatformLabel(p) : ''))
+      .filter(Boolean);
+    if (errors.length) {
+      showToast(`部分平台歌单同步失败（${errors.join('、')}），详情见侧栏`, 'error', 4600);
+    } else {
+      showToast(`已完成 ${loggedPlatforms.length} 个平台的歌单同步`, 'success');
+    }
+  }
+}
+
+export async function syncNeteaseRemoteLikedIds(): Promise<void> {
+  if (!appStore.accounts.netease?.cookie) {
+    appStore.neteaseRemoteLikedIds = [];
+    appStore.neteaseRemoteLikedLoaded = false;
+    return;
+  }
+  try {
+    const ids = await neteaseLikedSongIds();
+    if (!appStore.accounts.netease?.cookie) return;
+    appStore.neteaseRemoteLikedIds = ids;
+    appStore.neteaseRemoteLikedLoaded = true;
+  } catch {
+    // 非阻塞同步，失败不覆写已有状态
+  }
+}
+
+export function isNeteaseRemoteLiked(track: Track | undefined | null): boolean {
+  if (!track || track.platform !== 'netease') return false;
+  return appStore.neteaseRemoteLikedIds.includes(track.platformId);
+}
+
+export async function toggleNeteaseRemoteLike(track: Track): Promise<void> {
+  if (track.platform !== 'netease') return;
+  if (!appStore.accounts.netease?.cookie) {
+    showToast('请先登录网易云音乐账号后再同步红心', 'error');
+    return;
+  }
+  const currentlyLiked = isNeteaseRemoteLiked(track);
+  try {
+    await setNeteaseSongLiked(track.platformId, !currentlyLiked);
+    await syncNeteaseRemoteLikedIds();
+    showToast(
+      currentlyLiked
+        ? `已取消网易云红心「${track.title}」`
+        : `已同步红心到网易云「${track.title}」`,
+      'success',
+    );
+  } catch (err) {
+    showToast(`网易云红心操作失败：${toChineseError(err)}`, 'error', 4600);
+  }
+}
+
+/* ==================== 首页栏目排序 ==================== */
+
+export function updateHomeSectionOrder(group: HomeGroup, ids: readonly string[]): string[] {
+  try {
+    const next = setHomeSectionOrder(ids, group);
+    appStore.homeOrders[group] = next;
+    return next;
+  } catch (err) {
+    showToast(`保存首页排序失败：${toChineseError(err)}`, 'error');
+    return appStore.homeOrders[group];
+  }
+}
+
+export function resetHomeSectionOrder(group: HomeGroup): string[] {
+  try {
+    const next = setHomeSectionOrder([], group);
+    appStore.homeOrders[group] = next;
+    showToast('已恢复该分组默认排序', 'success');
+    return next;
+  } catch (err) {
+    showToast(`恢复默认排序失败：${toChineseError(err)}`, 'error');
+    return appStore.homeOrders[group];
+  }
+}
+
 export function getPrimaryLoggedInAccount(): AccountState | null {
-  const entries = Object.values(appStore.accounts).filter((a) => a && a.cookie);
+  const priority = getQrLoginPlatforms().map((p) => p.id);
+  const entries = Object.values(appStore.accounts)
+    .filter((a) => a && a.cookie)
+    .sort((a, b) => {
+      const scoreA = (a.avatar ? 2 : 0) + (a.nickname ? 1 : 0);
+      const scoreB = (b.avatar ? 2 : 0) + (b.nickname ? 1 : 0);
+      if (scoreA !== scoreB) return scoreB - scoreA;
+      const ia = priority.indexOf(a.platform);
+      const ib = priority.indexOf(b.platform);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    });
   return entries[0] ?? null;
 }
 
@@ -798,7 +1151,7 @@ export function enqueueTrack(track: Track): void {
   showToast(`已将「${track.title}」加入播放队列`, 'success');
 }
 
-export async function startDownloadTrack(track: Track): Promise<void> {
+export async function startDownloadTrack(track: Track, transferId?: string): Promise<void> {
   if (isXimalayaPlatform(track.platform)) {
     showToast('喜马拉雅节目禁止下载与本地音频缓存', 'error');
     return;
@@ -810,8 +1163,10 @@ export async function startDownloadTrack(track: Track): Promise<void> {
   const id = `${trackKey(track)}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const rec = reactive<DownloadRecord>({
     id,
+    transferId,
     track: { ...track },
     status: 'downloading',
+    cancelling: false,
     updatedAt: Date.now(),
   });
   const next = [rec, ...appStore.downloads];
@@ -819,18 +1174,77 @@ export async function startDownloadTrack(track: Track): Promise<void> {
   showToast(`正在下载「${track.title}」…`, 'info');
 
   try {
-    const savedPath = await downloadTrack(track, quality());
+    const savedPath = transferId
+      ? await downloadTrack(track, quality(), transferId)
+      : await downloadTrack(track, quality());
     rec.status = 'done';
+    rec.cancelling = false;
     rec.savedPath = savedPath;
+    rec.error = undefined;
     showToast(`下载完成：${savedPath}`, 'success');
   } catch (err) {
-    rec.status = 'error';
-    rec.error = toChineseError(err, '下载失败');
-    showToast(`下载失败（${track.title}）：${rec.error}`, 'error');
+    const errMsg = toChineseError(err, '下载失败');
+    if (rec.cancelling || /取消|cancel/i.test(errMsg)) {
+      rec.status = 'cancelled';
+      rec.error = errMsg;
+      showToast(`已取消下载「${track.title}」`, 'info');
+    } else {
+      rec.status = 'error';
+      rec.error = errMsg;
+      showToast(`下载失败（${track.title}）：${rec.error}`, 'error');
+    }
+    rec.cancelling = false;
   }
   rec.updatedAt = Date.now();
   // Disk transfer and saving its history can fail independently.
   saveLibrary('downloads', appStore.downloads.slice());
+}
+
+/** UI 统一发起可取消下载：先生成并保留 transferId 再调用 downloadTrack */
+export function requestDownloadTrack(track: Track): Promise<void> {
+  return startDownloadTrack(track, createTransferId());
+}
+
+export async function cancelDownloadTask(recordId: string): Promise<void> {
+  const rec = appStore.downloads.find((d) => d.id === recordId);
+  if (!rec || rec.status !== 'downloading') return;
+  if (!rec.transferId) {
+    showToast('该下载记录缺少传输编号，无法取消', 'error');
+    return;
+  }
+  if (rec.cancelling) return;
+  rec.cancelling = true;
+  try {
+    await cancelDownload(rec.transferId);
+    showToast(`正在取消下载「${rec.track.title}」，等待清理临时文件…`, 'info');
+  } catch (err) {
+    rec.cancelling = false;
+    showToast(`取消下载失败：${toChineseError(err)}`, 'error', 4600);
+  }
+}
+
+export async function playDownloadedRecord(rec: DownloadRecord): Promise<void> {
+  if (!rec.savedPath) {
+    showToast('该记录没有有效的本地文件路径', 'error');
+    return;
+  }
+  if (player.room && !player.room.allowed()) {
+    showToast('当前房间不允许听众控制播放', 'error');
+    return;
+  }
+  try {
+    await playDownloaded(rec.track, rec.savedPath);
+  } catch (err) {
+    showToast(`本地播放失败：${toChineseError(err)}`, 'error', 4800);
+  }
+}
+
+export async function openDownloadsFolder(): Promise<void> {
+  try {
+    await openDownloadDirectory();
+  } catch (err) {
+    showToast(`打开下载目录失败：${toChineseError(err)}`, 'error', 4600);
+  }
 }
 
 export function removeDownloadRecord(id: string): void {
@@ -862,10 +1276,239 @@ export function getLatestXimalayaResumeForAlbum(albumId: string): XimalayaResume
 export function clearLocalPlayEvents(): void {
   if (!saveLibrary('playEvents', [])) return;
   appStore.statsVersion += 1;
-  showToast('已清空本地详细播放节律记录', 'info');
+  showToast('已清空本地听歌事件明细', 'info');
 }
 
-/* ==================== 一起听（云房间 WebSocket 同步） ==================== */
+export function clearAllListeningStats(): void {
+  try {
+    // 契约：先调用 clearListeningBuckets，成功后清内存 playEvents 并递增 statsVersion，不写回旧明细
+    clearListeningBuckets();
+    appStore.playEvents = [];
+    appStore.statsVersion += 1;
+    showToast('已清空全部听歌统计数据（已保留最近播放记录）', 'success');
+  } catch (err) {
+    showToast(`清空听歌统计失败：${toChineseError(err)}`, 'error', 4800);
+  }
+}
+
+/* ==================== 一起听（云房间 + 局域网房间） ==================== */
+
+export function isAnyTogetherConnected(): boolean {
+  return (
+    appStore.together.connected ||
+    appStore.lanTogether.status === 'connected' ||
+    appStore.lanTogether.status === 'syncing'
+  );
+}
+
+export function getActiveTogetherSummary(): string {
+  if (appStore.together.connected) {
+    return `一起听 · ${appStore.together.members.length || 1}人`;
+  }
+  if (appStore.lanTogether.status === 'connected') {
+    return `局域网 · ${appStore.lanTogether.members.length || 1}人`;
+  }
+  if (appStore.lanTogether.status === 'syncing' || appStore.lanTogether.status === 'reconnecting') {
+    return appStore.lanTogether.status === 'reconnecting' ? '局域网重连中' : '局域网同步中';
+  }
+  return '一起听';
+}
+
+function pushLanLog(text: string, level: TogetherLogItem['level'] = 'info'): void {
+  appStore.lanTogether.logs.unshift({
+    id: togetherLogSeq++,
+    time: nowTimeStr(),
+    text,
+    level,
+  });
+  if (appStore.lanTogether.logs.length > 60) {
+    appStore.lanTogether.logs.length = 60;
+  }
+}
+
+export async function discoverLanTogetherRooms(): Promise<LanRoom[]> {
+  if (appStore.lanTogether.discovering) return appStore.lanTogether.rooms;
+  appStore.lanTogether.discovering = true;
+  appStore.lanTogether.discoverError = '';
+  try {
+    const rooms = await discoverLanRooms();
+    appStore.lanTogether.rooms = rooms;
+    appStore.lanTogether.discoveredOnce = true;
+    pushLanLog(
+      rooms.length ? `发现 ${rooms.length} 个局域网一起听房间` : '未发现广播中的局域网房间',
+      'info',
+    );
+    return rooms;
+  } catch (err) {
+    const msg = toChineseError(err, '局域网房间发现失败');
+    appStore.lanTogether.discoverError = msg;
+    appStore.lanTogether.discoveredOnce = true;
+    pushLanLog(`局域网发现失败：${msg}`, 'error');
+    showToast(`局域网发现失败：${msg}`, 'error', 4600);
+    return [];
+  } finally {
+    appStore.lanTogether.discovering = false;
+  }
+}
+
+export function connectLanTogetherRoom(opts: {
+  address: string;
+  name: string;
+  roomId?: string;
+}): void {
+  const address = opts.address.trim();
+  const name = opts.name.trim() || 'Echo听友';
+  const roomId = opts.roomId?.trim() || undefined;
+  if (!address) {
+    appStore.lanTogether.error = '请输入局域网房间地址（如 192.168.1.10:18080）';
+    showToast(appStore.lanTogether.error, 'error');
+    return;
+  }
+
+  // 契约：不要同时挂两个房间
+  disconnectTogetherRoom(true);
+  disconnectLanTogetherRoom(true);
+
+  appStore.settings.togetherNickname = name;
+  persistSettings();
+
+  appStore.lanTogether.status = 'connecting';
+  appStore.lanTogether.address = address;
+  appStore.lanTogether.roomId = roomId || '';
+  appStore.lanTogether.nickname = name;
+  appStore.lanTogether.members = [];
+  appStore.lanTogether.queue = [];
+  appStore.lanTogether.error = '';
+  appStore.lanTogether.notice = `正在连接局域网房间 ${address}…`;
+  pushLanLog(`尝试连接局域网房间 ${address}${roomId ? `（${roomId}）` : ''}`);
+
+  try {
+    lanConn = joinLanTogether({
+      address,
+      name,
+      roomId,
+      onEvent: (event: LanEvent) => handleLanTogetherEvent(event),
+    });
+  } catch (err) {
+    const msg = toChineseError(err, '加入局域网房间失败');
+    appStore.lanTogether.status = 'error';
+    appStore.lanTogether.error = msg;
+    appStore.lanTogether.notice = '';
+    pushLanLog(`加入失败：${msg}`, 'error');
+    showToast(`加入局域网房间失败：${msg}`, 'error', 4800);
+  }
+}
+
+export function disconnectLanTogetherRoom(silent = false): void {
+  const hadConn = Boolean(lanConn);
+  if (lanConn) {
+    try {
+      lanConn.close();
+    } catch {
+      // ignore close errors
+    }
+    lanConn = null;
+  }
+  const prevAddr = appStore.lanTogether.address;
+  appStore.lanTogether.status = 'idle';
+  appStore.lanTogether.members = [];
+  appStore.lanTogether.queue = [];
+  appStore.lanTogether.notice = '';
+  if (!silent && hadConn) {
+    pushLanLog(`已退出局域网房间 ${prevAddr}`);
+    showToast('已退出局域网一起听房间', 'info');
+  }
+}
+
+export function sendLanTogetherControl(
+  type: 'play' | 'pause' | 'next' | 'previous' | 'seek' | 'sync',
+  seconds?: number,
+): void {
+  if (!lanConn) {
+    showToast('尚未连接局域网房间', 'error');
+    return;
+  }
+  try {
+    lanConn.control(type, seconds);
+    const labelMap: Record<typeof type, string> = {
+      play: '播放',
+      pause: '暂停',
+      next: '下一首',
+      previous: '上一首',
+      seek: '跳转进度',
+      sync: '重新同步',
+    };
+    pushLanLog(`已发送局域网控制指令：${labelMap[type]}`, 'sync');
+  } catch (err) {
+    const msg = toChineseError(err, '局域网控制指令发送失败');
+    appStore.lanTogether.error = msg;
+    pushLanLog(`控制失败：${msg}`, 'error');
+    showToast(`局域网控制失败：${msg}`, 'error', 4600);
+  }
+}
+
+function handleLanTogetherEvent(event: LanEvent): void {
+  if (!event) return;
+  if (event.roomId) appStore.lanTogether.roomId = event.roomId;
+
+  switch (event.type) {
+    case 'connecting':
+      appStore.lanTogether.status = 'connecting';
+      appStore.lanTogether.error = '';
+      appStore.lanTogether.notice = event.message || '正在连接局域网房间…';
+      pushLanLog(appStore.lanTogether.notice);
+      break;
+    case 'syncing':
+      appStore.lanTogether.status = 'syncing';
+      appStore.lanTogether.error = '';
+      appStore.lanTogether.notice = event.message || '正在校时与同步播放状态…';
+      pushLanLog(appStore.lanTogether.notice, 'sync');
+      break;
+    case 'connected':
+      appStore.lanTogether.status = 'connected';
+      appStore.lanTogether.error = '';
+      appStore.lanTogether.notice = event.message || '已同步局域网房间';
+      pushLanLog(appStore.lanTogether.notice, 'sync');
+      showToast('局域网一起听已同步', 'success', 2400);
+      break;
+    case 'reconnecting':
+      appStore.lanTogether.status = 'reconnecting';
+      appStore.lanTogether.notice = event.message || '连接中断，正在尝试重连…';
+      pushLanLog(appStore.lanTogether.notice, 'error');
+      break;
+    case 'closed':
+      lanConn = null;
+      appStore.lanTogether.status = 'closed';
+      appStore.lanTogether.members = [];
+      appStore.lanTogether.notice = event.message || '局域网房间连接已关闭';
+      pushLanLog(appStore.lanTogether.notice);
+      break;
+    case 'error': {
+      const msg = toChineseError(event.message, '局域网房间连接异常');
+      appStore.lanTogether.error = msg;
+      if (appStore.lanTogether.status !== 'connected') {
+        appStore.lanTogether.status = 'error';
+      }
+      pushLanLog(`错误：${msg}`, 'error');
+      showToast(`局域网一起听异常：${msg}`, 'error', 4800);
+      break;
+    }
+    case 'queue':
+      if (Array.isArray(event.queue)) {
+        appStore.lanTogether.queue = event.queue;
+        pushLanLog(`已同步播放队列（${event.queue.length} 首）`, 'sync');
+      }
+      break;
+    case 'room':
+      if (Array.isArray(event.members)) {
+        appStore.lanTogether.members = event.members;
+      }
+      if (event.message) {
+        pushLanLog(event.message, 'sync');
+      }
+      break;
+  }
+}
 
 function pushTogetherLog(text: string, level: TogetherLogItem['level'] = 'info'): void {
   appStore.together.logs.unshift({
@@ -903,6 +1546,7 @@ export function connectTogetherRoom(opts: {
     return;
   }
 
+  disconnectLanTogetherRoom(true);
   disconnectTogetherRoom(true);
 
   appStore.settings.togetherServer = server;
@@ -1046,7 +1690,13 @@ export function initAppStore(): void {
   applyThemeToDocument();
   refreshAccounts();
   refreshSources();
+  appStore.homeOrders = loadAllHomeOrders();
   if (!appStore.localRecent.length && getStats().recent.length) appStore.localRecent = getStats().recent;
+  void runStartupProfileRefresh();
+  void syncAllLoggedInPlaylists({ silent: true });
+  if (appStore.accounts.netease?.cookie) {
+    void syncNeteaseRemoteLikedIds();
+  }
 
   if (appStore.downloads.some((d) => d.status === 'downloading')) {
     for (const d of appStore.downloads) {

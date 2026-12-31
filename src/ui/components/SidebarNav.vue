@@ -8,17 +8,23 @@
  * 5. 账号卡位于底部按钮上方，真实头像/用户名（无登录态用占位），点击打开各平台扫码登录弹窗
  */
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import type { AccountPlaylist, PlatformId } from '../../core';
 import {
   appStore,
   createLocalPlaylist,
   currentRoute,
+  getActiveTogetherSummary,
   getPrimaryLoggedInAccount,
+  isAnyTogetherConnected,
   navigate,
   openAccountQrModal,
+  refreshAllLoggedInProfiles,
   showToast,
+  syncAllLoggedInPlaylists,
+  syncPlatformPlaylists,
   updateSettings,
 } from '../state/appStore';
-import { getPlatformLabel, getQrLoginPlatforms } from '../utils/format';
+import { getPlatformColor, getPlatformLabel, getQrLoginPlatforms, isXimalayaPlatform } from '../utils/format';
 import CoverImage from './CoverImage.vue';
 import Icons from './Icons.vue';
 
@@ -62,8 +68,65 @@ const accountDisplayName = computed(() => {
 
 const accountSubtitle = computed(() => {
   if (loggedInAccountsCount.value === 0) return '点击扫码登录各平台';
+  const errCount = Object.keys(appStore.accountProfileErrors).length;
+  if (errCount > 0) return `已连接 ${loggedInAccountsCount.value} 平台 · ${errCount} 项资料异常`;
   return `已连接 ${loggedInAccountsCount.value} / ${totalQrPlatforms.value} 平台`;
 });
+
+const loggedInPlatforms = computed<PlatformId[]>(() =>
+  getQrLoginPlatforms()
+    .map((p) => p.id)
+    .filter((id) => Boolean(appStore.accounts[id]?.cookie)),
+);
+
+const anyPlaylistSyncing = computed(() =>
+  loggedInPlatforms.value.some((p) => appStore.syncedPlaylists[p]?.loading),
+);
+
+const playlistSyncErrors = computed(() =>
+  loggedInPlatforms.value
+    .map((p) => ({
+      platform: p,
+      label: getPlatformLabel(p),
+      error: appStore.syncedPlaylists[p]?.error || '',
+    }))
+    .filter((x) => Boolean(x.error)),
+);
+
+const syncedCreatedPlaylists = computed<AccountPlaylist[]>(() => {
+  const out: AccountPlaylist[] = [];
+  for (const p of loggedInPlatforms.value) {
+    const items = appStore.syncedPlaylists[p]?.items ?? [];
+    const liked = items.filter((i) => i.kind === 'liked');
+    const created = items.filter((i) => i.kind === 'created' || i.kind === 'other');
+    out.push(...liked, ...created);
+  }
+  return out;
+});
+
+const syncedFavoritePlaylists = computed<AccountPlaylist[]>(() => {
+  const out: AccountPlaylist[] = [];
+  for (const p of loggedInPlatforms.value) {
+    const items = appStore.syncedPlaylists[p]?.items ?? [];
+    out.push(...items.filter((i) => i.kind === 'favorite'));
+  }
+  return out;
+});
+
+function openSyncedPlaylist(pl: AccountPlaylist): void {
+  navigate({
+    name: 'remote-playlist',
+    playlist: {
+      id: pl.id,
+      platform: pl.platform,
+      title: pl.title,
+      cover: pl.cover,
+      trackCount: pl.trackCount,
+      isXimalayaAlbum: isXimalayaPlatform(pl.platform),
+      syncedKind: pl.kind,
+    },
+  });
+}
 
 const activeUtilityIndex = computed(() => {
   const name = route.value.name;
@@ -249,6 +312,19 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="nav-btn"
+                  :aria-current="route.name === 'discover' ? 'page' : undefined"
+                  title="歌单广场与官方榜单"
+                  @click="navigate({ name: 'discover', tab: 'square' })"
+                >
+                  <Icons name="compass" :size="18" />
+                  <span class="nav-label">广场与榜单</span>
+                </button>
+              </li>
+
+              <li>
+                <button
+                  type="button"
+                  class="nav-btn"
                   :aria-current="route.name === 'library' ? 'page' : undefined"
                   title="我的音乐"
                   @click="navigate({ name: 'library' })"
@@ -316,17 +392,30 @@ onBeforeUnmount(() => {
                 </div>
               </div>
 
-              <button
-                type="button"
-                class="rail-pl-add-btn"
-                :class="{ 'is-open': inlineCreateOpen }"
-                title="新建自建歌单"
-                aria-label="新建自建歌单"
-                :aria-expanded="inlineCreateOpen"
-                @click="toggleInlineCreate"
-              >
-                <Icons name="plus" :size="15" />
-              </button>
+              <div class="rail-pl-head-ops">
+                <button
+                  v-if="loggedInPlatforms.length"
+                  type="button"
+                  class="rail-pl-add-btn"
+                  :disabled="anyPlaylistSyncing"
+                  title="同步已登录平台歌单"
+                  aria-label="同步已登录平台歌单"
+                  @click="syncAllLoggedInPlaylists()"
+                >
+                  <Icons name="refresh" :size="13" :class="{ spin: anyPlaylistSyncing }" />
+                </button>
+                <button
+                  type="button"
+                  class="rail-pl-add-btn"
+                  :class="{ 'is-open': inlineCreateOpen }"
+                  title="新建自建歌单"
+                  aria-label="新建自建歌单"
+                  :aria-expanded="inlineCreateOpen"
+                  @click="toggleInlineCreate"
+                >
+                  <Icons name="plus" :size="15" />
+                </button>
+              </div>
             </div>
 
             <div
@@ -379,7 +468,35 @@ onBeforeUnmount(() => {
                   </div>
                 </div>
 
-                <!-- 自建歌单列表 -->
+                <!-- 平台同步状态与真实错误提示（不假空） -->
+                <div
+                  v-if="anyPlaylistSyncing && !syncedCreatedPlaylists.length && !syncedFavoritePlaylists.length"
+                  class="rail-pl-sync-hint"
+                >
+                  <Icons name="loader" :size="12" class="spin" />
+                  <span>正在同步平台歌单…</span>
+                </div>
+
+                <div
+                  v-for="errItem in playlistSyncErrors"
+                  :key="`sync_err_${errItem.platform}`"
+                  class="rail-pl-sync-err"
+                  role="alert"
+                >
+                  <div class="rail-pl-sync-err-text">
+                    <strong>{{ errItem.label }}同步失败</strong>
+                    <span>{{ errItem.error }}</span>
+                  </div>
+                  <button
+                    type="button"
+                    class="rail-pl-retry-btn"
+                    @click="syncPlatformPlaylists(errItem.platform)"
+                  >
+                    重试
+                  </button>
+                </div>
+
+                <!-- 自建歌单列表（本地自建 + 平台同步自建/喜欢） -->
                 <ul
                   v-if="playlistTab === 'created'"
                   class="rail-pl-list"
@@ -409,25 +526,82 @@ onBeforeUnmount(() => {
                       <span class="rail-pl-count tabular">{{ pl.tracks.length }}</span>
                     </button>
                   </li>
-                  <li v-if="!appStore.localPlaylists.length" class="rail-pl-empty">
-                    暂无自建歌单，点右侧「+」新建
+
+                  <li v-if="syncedCreatedPlaylists.length" class="rail-pl-group-label">
+                    平台自建与喜欢（只读同步）
+                  </li>
+                  <li
+                    v-for="pl in syncedCreatedPlaylists"
+                    :key="`sync_c_${pl.platform}_${pl.id}`"
+                  >
+                    <button
+                      type="button"
+                      class="rail-pl-item"
+                      :title="`${pl.title} · ${getPlatformLabel(pl.platform)}${pl.kind === 'liked' ? '（喜欢）' : ''}`"
+                      :aria-current="
+                        route.name === 'remote-playlist' &&
+                        route.playlist.id === pl.id &&
+                        route.playlist.platform === pl.platform
+                          ? 'page'
+                          : undefined
+                      "
+                      @click="openSyncedPlaylist(pl)"
+                    >
+                      <span class="rail-pl-thumb" aria-hidden="true">
+                        <CoverImage :src="pl.cover" :alt="pl.title" :size="24" :radius="5" />
+                      </span>
+                      <span class="rail-pl-name">{{ pl.title }}</span>
+                      <span
+                        v-if="pl.kind === 'liked'"
+                        class="rail-pl-tag is-liked"
+                        title="平台喜欢歌单"
+                      >
+                        喜欢
+                      </span>
+                      <span
+                        class="rail-pl-dot"
+                        :style="{ background: getPlatformColor(pl.platform) }"
+                        :title="getPlatformLabel(pl.platform)"
+                      />
+                      <span v-if="pl.trackCount != null" class="rail-pl-count tabular">
+                        {{ pl.trackCount }}
+                      </span>
+                    </button>
+                  </li>
+
+                  <li
+                    v-if="
+                      !appStore.localPlaylists.length &&
+                      !syncedCreatedPlaylists.length &&
+                      !anyPlaylistSyncing &&
+                      !playlistSyncErrors.length
+                    "
+                    class="rail-pl-empty"
+                  >
+                    暂无自建歌单，点右侧「+」新建或登录平台同步
                   </li>
                 </ul>
 
-                <!-- 收藏歌单列表 -->
+                <!-- 收藏歌单列表（本地收藏 + 平台同步收藏） -->
                 <ul
                   v-else
                   class="rail-pl-list"
                   :class="{ 'is-tab-entering': tabAnimating }"
                 >
                   <li
+                    v-if="appStore.favoritePlaylists.length && syncedFavoritePlaylists.length"
+                    class="rail-pl-group-label"
+                  >
+                    本地收藏
+                  </li>
+                  <li
                     v-for="fav in appStore.favoritePlaylists"
-                    :key="`${fav.platform}_${fav.id}`"
+                    :key="`local_fav_${fav.platform}_${fav.id}`"
                   >
                     <button
                       type="button"
                       class="rail-pl-item"
-                      :title="`${fav.title} · ${getPlatformLabel(fav.platform)}`"
+                      :title="`${fav.title} · ${getPlatformLabel(fav.platform)}（本地收藏）`"
                       :aria-current="
                         route.name === 'remote-playlist' &&
                         route.playlist.id === fav.id &&
@@ -451,8 +625,52 @@ onBeforeUnmount(() => {
                       </span>
                     </button>
                   </li>
-                  <li v-if="!appStore.favoritePlaylists.length" class="rail-pl-empty">
-                    暂无收藏歌单，在歌单页点收藏后显示
+
+                  <li v-if="syncedFavoritePlaylists.length" class="rail-pl-group-label">
+                    平台收藏（只读同步）
+                  </li>
+                  <li
+                    v-for="pl in syncedFavoritePlaylists"
+                    :key="`sync_f_${pl.platform}_${pl.id}`"
+                  >
+                    <button
+                      type="button"
+                      class="rail-pl-item"
+                      :title="`${pl.title} · ${getPlatformLabel(pl.platform)}（平台同步）`"
+                      :aria-current="
+                        route.name === 'remote-playlist' &&
+                        route.playlist.id === pl.id &&
+                        route.playlist.platform === pl.platform
+                          ? 'page'
+                          : undefined
+                      "
+                      @click="openSyncedPlaylist(pl)"
+                    >
+                      <span class="rail-pl-thumb" aria-hidden="true">
+                        <CoverImage :src="pl.cover" :alt="pl.title" :size="24" :radius="5" />
+                      </span>
+                      <span class="rail-pl-name">{{ pl.title }}</span>
+                      <span
+                        class="rail-pl-dot"
+                        :style="{ background: getPlatformColor(pl.platform) }"
+                        :title="getPlatformLabel(pl.platform)"
+                      />
+                      <span v-if="pl.trackCount != null" class="rail-pl-count tabular">
+                        {{ pl.trackCount }}
+                      </span>
+                    </button>
+                  </li>
+
+                  <li
+                    v-if="
+                      !appStore.favoritePlaylists.length &&
+                      !syncedFavoritePlaylists.length &&
+                      !anyPlaylistSyncing &&
+                      !playlistSyncErrors.length
+                    "
+                    class="rail-pl-empty"
+                  >
+                    暂无收藏歌单，在歌单页收藏或登录平台同步后显示
                   </li>
                 </ul>
               </div>
@@ -464,41 +682,58 @@ onBeforeUnmount(() => {
 
     <!-- 底部固定结构：账号卡（上方） + 固定 4 按钮条（一起听 → 听歌统计 → 设置 → 收起/展开） -->
     <div class="rail-bottom">
-      <button
-        type="button"
-        class="account-card"
-        aria-haspopup="dialog"
-        :title="`${accountDisplayName} · ${accountSubtitle}`"
-        :aria-label="`${accountDisplayName}，${accountSubtitle}，点击打开各平台扫码登录`"
-        @click="openAccountQrModal()"
-      >
-        <div class="account-avatar" :class="{ 'is-guest': !primaryAccount }" aria-hidden="true">
-          <img
-            v-if="primaryAvatarUrl && !avatarFailed"
-            :src="primaryAvatarUrl"
-            :alt="accountDisplayName"
-            class="account-avatar-img"
-            referrerpolicy="no-referrer"
-            @error="avatarFailed = true"
-          />
-          <span v-else-if="primaryAccount">
-            {{ accountDisplayName.slice(0, 1).toUpperCase() }}
-          </span>
-          <Icons v-else name="user" :size="17" />
-        </div>
-
-        <div class="account-meta" :aria-hidden="collapsed">
-          <div class="account-title">{{ accountDisplayName }}</div>
-          <div class="account-sub">
-            <span
-              class="status-dot"
-              :class="{ 'is-offline': loggedInAccountsCount === 0 }"
-              aria-hidden="true"
+      <div class="account-card-row">
+        <button
+          type="button"
+          class="account-card"
+          aria-haspopup="dialog"
+          :title="`${accountDisplayName} · ${accountSubtitle}`"
+          :aria-label="`${accountDisplayName}，${accountSubtitle}，点击打开各平台扫码登录`"
+          @click="openAccountQrModal()"
+        >
+          <div class="account-avatar" :class="{ 'is-guest': !primaryAccount }" aria-hidden="true">
+            <img
+              v-if="primaryAvatarUrl && !avatarFailed"
+              :src="primaryAvatarUrl"
+              :alt="accountDisplayName"
+              class="account-avatar-img"
+              referrerpolicy="no-referrer"
+              @error="avatarFailed = true"
             />
-            <span class="ellipsis">{{ accountSubtitle }}</span>
+            <span v-else-if="primaryAccount">
+              {{ accountDisplayName.slice(0, 1).toUpperCase() }}
+            </span>
+            <Icons v-else name="user" :size="17" />
           </div>
-        </div>
-      </button>
+
+          <div class="account-meta" :aria-hidden="collapsed">
+            <div class="account-title">{{ accountDisplayName }}</div>
+            <div class="account-sub">
+              <span
+                class="status-dot"
+                :class="{
+                  'is-offline': loggedInAccountsCount === 0,
+                  'is-warn': Object.keys(appStore.accountProfileErrors).length > 0,
+                }"
+                aria-hidden="true"
+              />
+              <span class="ellipsis">{{ accountSubtitle }}</span>
+            </div>
+          </div>
+        </button>
+
+        <button
+          v-if="!collapsed && loggedInAccountsCount > 0"
+          type="button"
+          class="account-refresh-btn"
+          :disabled="appStore.refreshingProfiles"
+          title="手动刷新已登录平台头像与用户名"
+          aria-label="手动刷新账号资料"
+          @click="refreshAllLoggedInProfiles()"
+        >
+          <Icons name="refresh" :size="13" :class="{ spin: appStore.refreshingProfiles }" />
+        </button>
+      </div>
 
       <!-- 底部 4 按钮固定顺序（展开横排左到右、收起竖排上到下，DOM 顺序不变、连续平滑移动） -->
       <nav class="rail-utility-bar" aria-label="快捷功能入口">
@@ -515,12 +750,12 @@ onBeforeUnmount(() => {
           class="rail-utility-btn"
           style="--u-idx: 0"
           :aria-current="route.name === 'together' ? 'page' : undefined"
-          :title="appStore.together.connected ? `一起听 · 房间 ${appStore.together.room}` : '一起听'"
+          :title="isAnyTogetherConnected() ? getActiveTogetherSummary() : '一起听'"
           aria-label="一起听"
           @click="navigate({ name: 'together' })"
         >
           <Icons name="together" :size="16" />
-          <span v-if="appStore.together.connected" class="utility-live-dot" aria-hidden="true" />
+          <span v-if="isAnyTogetherConnected()" class="utility-live-dot" aria-hidden="true" />
         </button>
 
         <!-- 1: 听歌统计 -->
@@ -893,6 +1128,117 @@ onBeforeUnmount(() => {
   opacity: 0.4;
   user-select: none;
   pointer-events: none;
+}
+
+.rail-pl-head-ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.rail-pl-sync-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  font-size: 11.5px;
+  color: var(--color-fg-subtle);
+}
+
+.rail-pl-sync-err {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 8px;
+  margin: 4px 0;
+  border-radius: var(--radius-sm);
+  background: var(--color-destructive-soft);
+  color: var(--color-destructive);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.rail-pl-sync-err-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.rail-pl-retry-btn {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--color-card);
+  color: var(--color-fg);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.rail-pl-retry-btn:hover {
+  background: var(--color-muted-hover);
+}
+
+.rail-pl-group-label {
+  padding: 7px 8px 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--color-fg-subtle);
+  letter-spacing: 0.02em;
+}
+
+.rail-pl-tag {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.rail-pl-tag.is-liked {
+  background: var(--color-destructive-soft);
+  color: var(--color-destructive);
+}
+
+.rail-pl-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.account-card-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.account-card-row .account-card {
+  flex: 1;
+  min-width: 0;
+}
+
+.account-refresh-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  display: inline-grid;
+  place-items: center;
+  color: var(--color-fg-subtle);
+  flex-shrink: 0;
+}
+
+.account-refresh-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--color-fg);
+}
+
+.status-dot.is-warn {
+  background: var(--color-warning);
 }
 
 .rail-pl-add-btn {

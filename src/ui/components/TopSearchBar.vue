@@ -9,9 +9,13 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   PLATFORMS,
   player,
+  recognizeSharedLink,
+  searchCreators,
   searchPlaylists,
   searchTracks,
+  type Creator,
   type PlatformId,
+  type SharedLink,
   type Track,
 } from '../../core';
 import {
@@ -20,17 +24,19 @@ import {
   canGoForward,
   clearSearchHistory,
   enqueueTrack,
+  getActiveTogetherSummary,
   goBack,
   goForward,
+  isAnyTogetherConnected,
   isTrackLiked,
   navigate,
   playTrackList,
   pushSearchHistory,
   removeSearchHistoryItem,
+  requestDownloadTrack,
   searchInputRef,
   setSearchInputEl,
   showToast,
-  startDownloadTrack,
   toggleLikeTrack,
   trackKey,
   updateSettings,
@@ -60,13 +66,14 @@ const wrapperRef = ref<HTMLElement | null>(null);
 const dropdownOpen = ref(false);
 const keyword = ref('');
 const selectedPlatform = ref<PlatformId>(PLATFORMS[0]?.id ?? ('kugou' as PlatformId));
-const resultType = ref<'track' | 'playlist'>('track');
+const resultType = ref<'track' | 'playlist' | 'creator'>('track');
 
 const loading = ref(false);
 const loadingMore = ref(false);
 const errorMsg = ref('');
 const trackResults = ref<Track[]>([]);
 const playlistResults = ref<RemotePlaylistItem[]>([]);
+const creatorResults = ref<Creator[]>([]);
 const page = ref(1);
 const hasMore = ref(false);
 const searchedOnce = ref(false);
@@ -77,13 +84,21 @@ let lastSearchedKeyword = '';
 
 const tauriEnv = computed(() => isTauriRuntime());
 const isCurrentXimalaya = computed(() => isXimalayaPlatform(selectedPlatform.value));
+const supportsCreatorSearch = computed(
+  () => selectedPlatform.value === 'netease' || selectedPlatform.value === 'bilibili',
+);
+const recognizedLink = computed<SharedLink | undefined>(() => {
+  const q = keyword.value.trim();
+  if (!q) return undefined;
+  return recognizeSharedLink(q);
+});
 const accountPlaylistScopeHint = computed(() => {
   if (resultType.value !== 'playlist') return '';
   if (selectedPlatform.value === 'bilibili') {
-    return '仅限搜索已登录 B 站账号的个人收藏夹';
+    return '仅搜索已登录 B 站账号个人收藏夹（平台无全站歌单搜索协议，找合集可切「UP主」）';
   }
   if (selectedPlatform.value === 'qq') {
-    return '仅限搜索已登录 QQ 音乐账号的自建与收藏歌单';
+    return '仅搜索已登录 QQ 音乐账号自建与收藏歌单（平台无全站歌单搜索协议）';
   }
   return '';
 });
@@ -96,6 +111,7 @@ async function executeSearch(resetPage = true): Promise<void> {
   if (!q) {
     trackResults.value = [];
     playlistResults.value = [];
+    creatorResults.value = [];
     errorMsg.value = '';
     searchedOnce.value = false;
     return;
@@ -128,6 +144,24 @@ async function executeSearch(resetPage = true): Promise<void> {
       }
       page.value = targetPage;
       hasMore.value = list.length >= 15;
+    } else if (
+      resultType.value === 'creator' &&
+      (selectedPlatform.value === 'netease' || selectedPlatform.value === 'bilibili')
+    ) {
+      const targetPage = resetPage ? 1 : page.value + 1;
+      const list = await searchCreators(selectedPlatform.value, q, targetPage);
+      if (token !== requestToken) return;
+      if (resetPage) {
+        creatorResults.value = list;
+      } else {
+        const seen = new Set(creatorResults.value.map((c) => `${c.platform}:${c.id}`));
+        creatorResults.value = [
+          ...creatorResults.value,
+          ...list.filter((c) => !seen.has(`${c.platform}:${c.id}`)),
+        ];
+      }
+      page.value = targetPage;
+      hasMore.value = list.length >= 15;
     } else {
       const list = await searchPlaylists(selectedPlatform.value, q);
       if (token !== requestToken) return;
@@ -141,6 +175,7 @@ async function executeSearch(resetPage = true): Promise<void> {
     if (resetPage) {
       trackResults.value = [];
       playlistResults.value = [];
+      creatorResults.value = [];
     }
   } finally {
     if (token === requestToken) {
@@ -165,17 +200,93 @@ function handleSearchEnter(e: KeyboardEvent): void {
 function selectPlatform(platformId: PlatformId): void {
   if (selectedPlatform.value === platformId) return;
   selectedPlatform.value = platformId;
+  if (resultType.value === 'creator' && platformId !== 'netease' && platformId !== 'bilibili') {
+    resultType.value = 'track';
+  }
   if (keyword.value.trim()) {
     void executeSearch(true);
   }
 }
 
-function switchType(nextType: 'track' | 'playlist'): void {
+function switchType(nextType: 'track' | 'playlist' | 'creator'): void {
   if (resultType.value === nextType) return;
   resultType.value = nextType;
   if (keyword.value.trim()) {
     void executeSearch(true);
   }
+}
+
+function openCreatorItem(c: Creator): void {
+  dropdownOpen.value = false;
+  navigate({
+    name: 'creator',
+    platform: c.platform,
+    id: c.id,
+    nameHint: c.name,
+    avatarHint: c.avatar,
+  });
+}
+
+function sharedLinkSummary(link: SharedLink): string {
+  if (link.platform === 'netease') {
+    if (link.kind === 'playlist') return `网易云歌单 #${link.id}`;
+    if (link.kind === 'artist') return `网易云歌手 #${link.id}`;
+    return `网易云单曲 #${link.id}`;
+  }
+  if (link.platform === 'bilibili') {
+    if (link.kind === 'uploader') return `B站 UP 主 UID ${link.id}`;
+    return `B站视频 ${link.id}${link.page ? ` (P${link.page})` : ''}`;
+  }
+  if (link.platform === 'youtube') return `YouTube 视频 ${link.id}`;
+  if (link.platform === 'qq') return `QQ 音乐单曲 ${link.id}`;
+  return `酷狗分享链接`;
+}
+
+function openRecognizedSharedLink(): void {
+  const link = recognizedLink.value;
+  if (!link) return;
+  dropdownOpen.value = false;
+  if (link.platform === 'netease') {
+    if (link.kind === 'playlist') {
+      navigate({
+        name: 'remote-playlist',
+        playlist: { id: link.id, platform: 'netease', title: `网易云歌单 #${link.id}` },
+      });
+      return;
+    }
+    if (link.kind === 'artist') {
+      navigate({ name: 'creator', platform: 'netease', id: link.id });
+      return;
+    }
+    void playTrackList(
+      [{ id: `netease:${link.id}`, platform: 'netease', platformId: link.id, title: `网易云歌曲 #${link.id}`, artist: '' }],
+      0,
+    );
+    return;
+  }
+  if (link.platform === 'bilibili') {
+    if (link.kind === 'uploader') {
+      navigate({ name: 'creator', platform: 'bilibili', id: link.id });
+      return;
+    }
+    appStore.biliPartsModal = { bvid: link.id, title: `B站视频 ${link.id}` };
+    return;
+  }
+  if (link.platform === 'youtube') {
+    void playTrackList(
+      [{ id: `youtube:${link.id}`, platform: 'youtube', platformId: link.id, title: `YouTube ${link.id}`, artist: '' }],
+      0,
+    );
+    return;
+  }
+  if (link.platform === 'qq') {
+    void playTrackList(
+      [{ id: `qq:${link.id}`, platform: 'qq', platformId: link.id, title: `QQ音乐 ${link.id}`, artist: '' }],
+      0,
+    );
+    return;
+  }
+  showToast('已识别酷狗分享链接（暂不支持短链自动展开，可复制歌名搜索）', 'info', 4200);
 }
 
 function applyHistory(item: string): void {
@@ -188,6 +299,7 @@ function clearKeyword(): void {
   keyword.value = '';
   trackResults.value = [];
   playlistResults.value = [];
+  creatorResults.value = [];
   errorMsg.value = '';
   searchedOnce.value = false;
   searchInputRef.value?.focus();
@@ -276,6 +388,7 @@ watch(keyword, (next, prev) => {
   searchedOnce.value = false;
   trackResults.value = [];
   playlistResults.value = [];
+  creatorResults.value = [];
   hasMore.value = false;
 });
 
@@ -381,7 +494,7 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
-          <!-- 类型切换与喜马拉雅策略说明 -->
+          <!-- 类型切换与喜马拉雅策略 / QQ与B站账号范围说明 -->
           <div class="dropdown-toolbar">
             <div class="segmented">
               <button
@@ -398,7 +511,22 @@ onBeforeUnmount(() => {
                 :class="{ active: resultType === 'playlist' }"
                 @click="switchType('playlist')"
               >
-                {{ isCurrentXimalaya ? '喜马拉雅专辑' : '歌单' }}
+                {{
+                  isCurrentXimalaya
+                    ? '喜马拉雅专辑'
+                    : selectedPlatform === 'qq' || selectedPlatform === 'bilibili'
+                      ? '账号歌单'
+                      : '歌单'
+                }}
+              </button>
+              <button
+                v-if="supportsCreatorSearch"
+                type="button"
+                class="seg-btn"
+                :class="{ active: resultType === 'creator' }"
+                @click="switchType('creator')"
+              >
+                {{ selectedPlatform === 'bilibili' ? 'UP 主' : '歌手' }}
               </button>
             </div>
             <span v-if="isCurrentXimalaya" class="badge badge-danger">
@@ -409,6 +537,15 @@ onBeforeUnmount(() => {
               <Icons name="user" :size="12" />
               {{ accountPlaylistScopeHint }}
             </span>
+          </div>
+
+          <!-- 分享链接识别直达条 -->
+          <div v-if="recognizedLink" class="shared-link-banner">
+            <Icons name="link" :size="14" />
+            <span class="ellipsis">已识别分享链接：{{ sharedLinkSummary(recognizedLink) }}</span>
+            <button type="button" class="btn btn-primary btn-sm" @click="openRecognizedSharedLink">
+              直达
+            </button>
           </div>
 
           <!-- 搜索历史（关键词为空时） -->
@@ -497,6 +634,19 @@ onBeforeUnmount(() => {
                   <span class="search-track-dur tabular">{{ formatTime(track.durationSec) }}</span>
                   <div class="search-track-ops">
                     <button
+                      v-if="track.platform === 'bilibili' && /^BV/i.test(track.platformId)"
+                      type="button"
+                      class="btn-icon"
+                      title="查看视频分P"
+                      aria-label="查看视频分P"
+                      @click="
+                        dropdownOpen = false;
+                        appStore.biliPartsModal = { bvid: track.platformId, title: track.title };
+                      "
+                    >
+                      <Icons name="layers" :size="15" />
+                    </button>
+                    <button
                       v-if="isXimalayaPlatform(track.platform) && track.raw?.albumId"
                       type="button"
                       class="btn-icon"
@@ -540,7 +690,7 @@ onBeforeUnmount(() => {
                       class="btn-icon"
                       title="下载到本地"
                       aria-label="下载到本地"
-                      @click="startDownloadTrack(track)"
+                      @click="requestDownloadTrack(track)"
                     >
                       <Icons name="download" :size="15" />
                     </button>
@@ -572,6 +722,41 @@ onBeforeUnmount(() => {
                 在 {{ getPlatformLabel(selectedPlatform) }} 中未找到与「{{ keyword.trim() }}」匹配的歌曲，可切换其他平台再试。
               </div>
               <div v-else class="dropdown-empty">按回车键开始搜索。</div>
+            </template>
+
+            <!-- 歌手 / UP 主结果 -->
+            <template v-else-if="resultType === 'creator'">
+              <div v-if="creatorResults.length" class="playlist-grid">
+                <button
+                  v-for="c in creatorResults"
+                  :key="`${c.platform}_${c.id}`"
+                  type="button"
+                  class="search-pl-card"
+                  @click="openCreatorItem(c)"
+                >
+                  <CoverImage :src="c.avatar" :alt="c.name" :size="48" :radius="24" />
+                  <div class="search-pl-info">
+                    <div class="search-pl-title ellipsis">{{ c.name }}</div>
+                    <div class="search-pl-meta ellipsis">
+                      {{ c.description || (c.platform === 'bilibili' ? '哔哩哔哩 UP 主' : '网易云歌手') }}
+                    </div>
+                  </div>
+                </button>
+              </div>
+              <div v-if="hasMore && creatorResults.length" class="load-more-row">
+                <button
+                  type="button"
+                  class="btn btn-outline btn-sm"
+                  :disabled="loadingMore"
+                  @click="executeSearch(false)"
+                >
+                  {{ loadingMore ? '正在加载更多…' : '加载更多' }}
+                </button>
+              </div>
+              <div v-else-if="searchedOnce && !creatorResults.length" class="dropdown-empty">
+                未找到匹配的{{ selectedPlatform === 'bilibili' ? ' UP 主' : '歌手' }}，可更换关键词再试。
+              </div>
+              <div v-else-if="!creatorResults.length" class="dropdown-empty">按回车键开始搜索。</div>
             </template>
 
             <!-- 歌单 / 喜马拉雅专辑结果 -->
@@ -620,21 +805,17 @@ onBeforeUnmount(() => {
       <button
         type="button"
         class="pill-btn"
-        :class="{ 'pill-live': appStore.together.connected }"
+        :class="{ 'pill-live': isAnyTogetherConnected() }"
         title="前往一起听房间"
         @click="navigate({ name: 'together' })"
       >
         <span
           class="live-dot"
-          :class="{ active: appStore.together.connected }"
+          :class="{ active: isAnyTogetherConnected() }"
           aria-hidden="true"
         />
         <span class="pill-label">
-          {{
-            appStore.together.connected
-              ? `一起听 · ${appStore.together.members.length || 1}人`
-              : '一起听'
-          }}
+          {{ getActiveTogetherSummary() }}
         </span>
       </button>
 
@@ -1160,6 +1341,23 @@ onBeforeUnmount(() => {
   padding-left: 8px;
   border-left: 1px solid var(--border);
   flex-shrink: 0;
+}
+
+.shared-link-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 600;
+  border-bottom: 1px solid var(--border);
+}
+
+.shared-link-banner > span {
+  flex: 1;
+  min-width: 0;
 }
 
 /* Dropdown Transition */

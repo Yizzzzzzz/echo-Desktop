@@ -65,18 +65,19 @@ export function xmCleanHtml(v: unknown) {
     .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
     .replace(/\n{3,}/g, '\n\n').trim()
 }
-function xmRows(rows: Row[], album = false) {
+export function xmRows(rows: Row[], album = false) {
   return unique(rows.flatMap(r => {
     const platformId = String((album ? r.albumId || r.album_id : r.trackId || r.track_id) || r.id || '')
     const title = clean(r.title || (album ? r.albumTitle || r.album_title : r.trackName || r.trackTitle || r.track_title))
     if (!platformId || !title) return []
     const a = r.anchor || r
+    const count = Number(r.trackCount ?? r.tracksCount ?? r.tracks ?? r.track_count)
     return [{
       platform: 'ximalaya' as const, platformId, id: album ? platformId : 'ximalaya:' + platformId, title,
       artist: clean(a.nickname || a.anchorName || a.anchorNickName || a.anchor_name || a.author),
       album: clean(r.albumTitle || r.albumName || r.album_title),
       durationSec: duration(r.duration || r.length || r.trackLength || r.trackDuration),
-      trackCount: Number(r.trackCount ?? r.tracksCount ?? r.tracks ?? r.track_count) || undefined,
+      trackCount: Number.isSafeInteger(count) && count >= 0 ? count : undefined,
       cover: xmCover(r.coverPath || r.cover_path || r.trackCoverPath || r.cover || r.coverMiddle || r.coverLarge || r.pic),
       raw: { albumId: String(r.albumId || r.album_id || r.albumUrl?.match(/album\/(\d+)/)?.[1] || ''), episode: String(r.orderNo ?? r.index ?? '') }
     }]

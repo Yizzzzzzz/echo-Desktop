@@ -1,29 +1,11 @@
-import { clean, cover, desktop, enc, form, json, query, type Row } from './http'
+import { clean, cover, json, query, type Row } from './http'
 import { biliHeaders, biliSession, tracks } from './search'
-import { weapi } from './signing'
+import { netease, neteaseCookie, NeteaseLoginError } from './netease'
 import { cookie } from './store'
 import type { PlaylistResult, Track } from './types'
 
 const positiveId = (id: unknown) => /^[1-9]\d*$/.test(String(id)) && Number.isSafeInteger(Number(id))
 const rows = (items: unknown): Row[] => Array.isArray(items) ? items.filter(r => r && typeof r === 'object') : []
-
-class NeteaseLoginError extends Error {}
-const neteaseCookie = () => cookie('netease').trim()
-async function netease(path: string, params: Row, login = false) {
-  const auth = neteaseCookie()
-  const signedIn = /(?:^|;\s*)MUSIC_U=[^;\s]+/.test(auth)
-  if (login && !signedIn) throw new NeteaseLoginError('请先登录网易云音乐')
-  const csrf = auth.match(/(?:^|;\s*)__csrf=([^;]*)/)?.[1] || ''
-  const origin = 'https://music.163.com'
-  const root = await json(origin + '/weapi/' + path + '?csrf_token=' + enc(csrf), {
-    method: 'POST', body: await weapi({ ...params, csrf_token: csrf }), redirect: false,
-    headers: { ...form, 'User-Agent': desktop, Referer: origin + '/', Origin: origin, ...(auth ? { Cookie: auth } : {}) }
-  })
-  if (login && auth !== neteaseCookie()) throw new NeteaseLoginError('网易云账号已切换，请刷新')
-  if (+root.code === 301) throw new NeteaseLoginError('请重新登录网易云音乐')
-  if (+root.code !== 200) throw Error(root.message || root.msg || '网易云音乐请求失败 ' + root.code)
-  return root
-}
 
 function songs(root: Row): Track[] {
   const list = [root.data?.dailySongs, root.data?.songs, root.data, root.result, root.songs, root.playlist?.tracks].find(Array.isArray)

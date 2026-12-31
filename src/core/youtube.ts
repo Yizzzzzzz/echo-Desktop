@@ -122,3 +122,60 @@ export async function ytDirect(videoId: string): Promise<ResolvedAudio> {
     return { url: best.url, kind: 'direct', headers: { 'User-Agent': ua }, sourceName: 'YouTube', extension: best.mimeType.includes('webm') ? 'webm' : 'm4a' }
   }))
 }
+
+export interface YoutubeHomeItem {
+  kind: 'track' | 'playlist' | 'artist' | 'album'
+  id: string
+  title: string
+  subtitle: string
+  cover?: string
+  track?: Track
+}
+export interface YoutubeHomeShelf { title: string, items: YoutubeHomeItem[], continuation?: string }
+function ytText(node?: Row): string {
+  return clean(node?.simpleText || node?.runs?.map((r: Row) => r.text).join(''))
+}
+function homeItem(item: Row): YoutubeHomeItem[] {
+  const r = item.musicTwoRowItemRenderer || item.musicResponsiveListItemRenderer
+  if (!r) return []
+  const flex: Row[] = (r.flexColumns || []).map((c: Row) => c.musicResponsiveListItemFlexColumnRenderer?.text)
+  const title = ytText(r.title || flex[0])
+  if (!title) return []
+  const subs: Row[] = r.subtitle ? [r.subtitle] : flex.slice(1)
+  const subtitle = subs.map(ytText).join(' · ')
+  const image = cover(nodes(r, 'musicThumbnailRenderer')[0]?.thumbnail?.thumbnails?.at(-1)?.url)
+  const endpoint = r.navigationEndpoint
+  const browse = endpoint?.browseEndpoint || nodes(flex[0], 'browseEndpoint')[0]
+  const video = endpoint?.watchEndpoint?.videoId || r.playlistItemData?.videoId
+  const id = browse?.browseId
+  const page = browse?.browseEndpointContextSupportedConfigs?.browseEndpointContextMusicConfig?.pageType || ''
+  const common = { title, subtitle, cover: image }
+  if (id) {
+    const kind = id.startsWith('UC') || page.endsWith('_ARTIST') ? 'artist'
+      : /^(MPRE|OLAK)/.test(id) || page.endsWith('_ALBUM') ? 'album' : 'playlist'
+    return [{ ...common, kind, id }]
+  }
+  if (!video) return []
+  const runs = subs.flatMap(s => s?.runs || [])
+  const artist = runs.filter(r => r.navigationEndpoint?.browseEndpoint?.browseId?.startsWith('UC')).map(r => r.text).join('、')
+  const time = ytText(r.fixedColumns?.[0]?.musicResponsiveListItemFixedColumnRenderer?.text) || subtitle.match(/\b(?:\d+:)?\d+:\d{2}\b/)?.[0]
+  return [{ ...common, kind: 'track', id: video, track: { platform: 'youtube', platformId: video,
+    id: 'youtube:' + video, title, artist, cover: image, durationSec: duration(time) } }]
+}
+export async function youtubeHome(token?: string) {
+  const root = await api(await bootstrap(), 'browse', token ? { continuation: token } : { browseId: 'FEmusic_home' })
+  if (root.error) throw Error(root.error.message || 'YouTube Music 首页访问失败')
+  const box = nodes(root, 'sectionListRenderer')[0] || nodes(root, 'sectionListContinuation')[0]
+  const sections: Row[] = box?.contents || nodes(root, 'appendContinuationItemsAction')[0]?.continuationItems || []
+  const shelves: YoutubeHomeShelf[] = []
+  for (const section of sections) {
+    const r = section.musicCarouselShelfRenderer || section.musicShelfRenderer || section.gridRenderer
+    if (!r) continue
+    const title = ytText(r.header?.musicCarouselShelfBasicHeaderRenderer?.title || r.header?.gridHeaderRenderer?.title || r.title)
+    const entries: Row[] = r.contents || r.items || []
+    const items = entries.flatMap(homeItem)
+    if (items.length) shelves.push({ title, items, continuation: continuation(r) })
+  }
+  if (!shelves.length) throw Error('YouTube Music 首页没有可解析的推荐栏目')
+  return { shelves, continuation: continuation(box?.continuations || sections.filter(r => r.continuationItemRenderer)) }
+}

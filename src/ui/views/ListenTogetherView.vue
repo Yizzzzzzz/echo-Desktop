@@ -1,29 +1,46 @@
 <script setup lang="ts">
 /**
- * 一起听（云房间 WebSocket 同步）
- * 对照 Android strings_listen_together.xml / ListenTogetherPanel.kt 与 iOS ListenTogetherView.swift：
- * - 创建房间 / 加入房间 / 离开房间
- * - 服务器地址配置（含 ws:// 或 http:// 非加密连接提醒）
- * - 复制邀请信息与粘贴解析邀请信息
- * - 实时连接状态、房主/听众角色、允许听众操作开关、成员列表、当前同步歌曲与事件日志
+ * 一起听（云端房间 WebSocket + 局域网一起听 LAN 协议 9）
+ * - 云房间：创建房间 / 加入房间 / 邀请解析 / 实时状态与成员（保持原有能力不破）
+ * - 局域网一起听：discoverLanRooms mDNS 发现 + 手动 IPv4:端口加入 joinLanTogether
+ *   事件状态：connecting / syncing / connected / reconnecting / closed / error / queue / room
+ *   控制：play / pause / next / previous / sync；同时仅挂一个房间
  */
 import { computed, ref } from 'vue';
-import { player } from '../../core';
+import { player, type LanRoom } from '../../core';
 import {
   appStore,
+  connectLanTogetherRoom,
   connectTogetherRoom,
+  disconnectLanTogetherRoom,
   disconnectTogetherRoom,
+  discoverLanTogetherRooms,
+  sendLanTogetherControl,
   showToast,
 } from '../state/appStore';
 import { formatTime, getPlatformLabel } from '../utils/format';
 import CoverImage from '../components/CoverImage.vue';
 import Icons from '../components/Icons.vue';
 
+const activeMode = ref<'cloud' | 'lan'>(
+  appStore.lanTogether.status !== 'idle' && !appStore.together.connected ? 'lan' : 'cloud',
+);
+
+// 云房间表单
 const savedServer = appStore.together.server || appStore.settings.togetherServer;
 const serverInput = ref(/example\.com/i.test(savedServer) ? '' : savedServer);
 const roomInput = ref(appStore.together.room || '');
-const nicknameInput = ref(appStore.together.nickname || appStore.settings.togetherNickname || 'Echo听友');
+const nicknameInput = ref(
+  appStore.together.nickname ||
+    appStore.lanTogether.nickname ||
+    appStore.settings.togetherNickname ||
+    'Echo听友',
+);
 const invitePasteInput = ref('');
+
+// 局域网房间表单
+const lanAddressInput = ref(appStore.lanTogether.address || '');
+const lanRoomIdInput = ref(appStore.lanTogether.roomId || '');
 
 const isInsecureServer = computed(() => /^(ws|http):\/\//i.test(serverInput.value.trim()));
 
@@ -39,9 +56,30 @@ const roleLabel = computed(() => {
   return '未入房';
 });
 
+const lanActive = computed(() =>
+  ['connecting', 'syncing', 'connected', 'reconnecting'].includes(appStore.lanTogether.status),
+);
+
+const lanStatusBadge = computed(() => {
+  switch (appStore.lanTogether.status) {
+    case 'connecting':
+      return { text: '连接中…', cls: 'badge-warning' };
+    case 'syncing':
+      return { text: '校时同步中…', cls: 'badge-warning' };
+    case 'connected':
+      return { text: '已同步', cls: 'badge-success' };
+    case 'reconnecting':
+      return { text: '断线重连中…', cls: 'badge-warning' };
+    case 'closed':
+      return { text: '已关闭', cls: '' };
+    case 'error':
+      return { text: '连接异常', cls: 'badge-danger' };
+    default:
+      return { text: '未连接', cls: '' };
+  }
+});
+
 function handleCreateRoom(): void {
-  // core 契约：room 留空才是创建房间（服务器分配房间号）；
-  // 自行生成房间号再传入会被当作加入一个不存在的房间。
   roomInput.value = '';
   connectTogetherRoom({
     server: serverInput.value,
@@ -57,7 +95,6 @@ function handleJoinRoom(): void {
     showToast('请输入要加入的房间 ID，或在下方粘贴邀请信息', 'error');
     return;
   }
-  // echo:// 邀请链接原样交给 core 解析（含 secret，大小写敏感）；普通房间号才大写化
   const isInvite = /^echo(?:-debug)?:\/\/listen-together\//i.test(raw);
   const code = isInvite ? raw : raw.toUpperCase();
   roomInput.value = code;
@@ -116,16 +153,74 @@ function handleLeaveRoom(): void {
     disconnectTogetherRoom(false);
   }
 }
+
+/* ==================== 局域网一起听操作 ==================== */
+
+function handleJoinDiscoveredLan(room: LanRoom): void {
+  lanAddressInput.value = room.address;
+  lanRoomIdInput.value = room.id;
+  connectLanTogetherRoom({
+    address: room.address,
+    name: nicknameInput.value,
+    roomId: room.id,
+  });
+}
+
+function handleJoinLanManual(): void {
+  connectLanTogetherRoom({
+    address: lanAddressInput.value,
+    name: nicknameInput.value,
+    roomId: lanRoomIdInput.value || undefined,
+  });
+}
+
+function handleLeaveLan(): void {
+  if (window.confirm('确定要退出当前局域网一起听房间吗？')) {
+    disconnectLanTogetherRoom(false);
+  }
+}
 </script>
 
 <template>
   <div class="together-page">
     <header class="page-head">
       <div>
-        <h1>一起听 · 云端房间</h1>
-        <p class="page-sub">通过 WebSocket 云房间实时同步歌曲、播放暂停与进度定位</p>
+        <h1>一起听</h1>
+        <p class="page-sub">
+          支持云端 WebSocket 房间与局域网直连发现（协议 9），实时同步歌曲、播放暂停与进度
+        </p>
       </div>
-      <div class="status-pills">
+      <div class="mode-switch" role="tablist" aria-label="一起听模式">
+        <button
+          type="button"
+          role="tab"
+          class="mode-btn"
+          :class="{ active: activeMode === 'cloud' }"
+          :aria-selected="activeMode === 'cloud'"
+          @click="activeMode = 'cloud'"
+        >
+          <Icons name="cloud" :size="14" />
+          云端房间
+          <span v-if="appStore.together.connected" class="live-indicator" />
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="mode-btn"
+          :class="{ active: activeMode === 'lan' }"
+          :aria-selected="activeMode === 'lan'"
+          @click="activeMode = 'lan'"
+        >
+          <Icons name="wifi" :size="14" />
+          局域网一起听
+          <span v-if="lanActive" class="live-indicator" />
+        </button>
+      </div>
+    </header>
+
+    <!-- ==================== 云端房间视图 ==================== -->
+    <template v-if="activeMode === 'cloud'">
+      <div class="status-bar">
         <span
           class="badge"
           :class="
@@ -136,187 +231,460 @@ function handleLeaveRoom(): void {
                 : ''
           "
         >
-          {{ connectionStatusText }}
+          云端状态：{{ connectionStatusText }}
         </span>
         <span class="badge badge-accent">角色：{{ roleLabel }}</span>
+        <span v-if="lanActive" class="badge badge-warning">
+          当前已连接局域网房间，连接云房间将自动退出局域网房间
+        </span>
       </div>
-    </header>
 
-    <div v-if="appStore.together.error" class="alert-box error">
-      <Icons name="alert" :size="18" />
-      <span>{{ appStore.together.error }}</span>
-    </div>
+      <div v-if="appStore.together.error" class="alert-box error" role="alert">
+        <Icons name="alert" :size="18" />
+        <span>{{ appStore.together.error }}</span>
+      </div>
 
-    <div v-else-if="appStore.together.notice" class="alert-box info">
-      <Icons name="radio" :size="18" />
-      <span>{{ appStore.together.notice }}</span>
-    </div>
+      <div v-else-if="appStore.together.notice" class="alert-box info">
+        <Icons name="radio" :size="18" />
+        <span>{{ appStore.together.notice }}</span>
+      </div>
 
-    <div class="together-grid">
-      <!-- 左栏：房间连接与配置 -->
-      <section class="card panel">
-        <h2 class="panel-title">房间连接配置</h2>
+      <div class="together-grid">
+        <!-- 左栏：房间连接与配置 -->
+        <section class="card panel">
+          <h2 class="panel-title">云端房间连接配置</h2>
 
-        <div class="field">
-          <label class="field-label">当前昵称</label>
-          <input
-            v-model="nicknameInput"
-            type="text"
-            class="input"
-            :disabled="appStore.together.connected"
-            placeholder="输入房间内展示昵称"
-          />
-        </div>
-
-        <div class="field">
-          <label class="field-label">一起听服务器地址</label>
-          <input
-            v-model="serverInput"
-            type="text"
-            class="input"
-            :disabled="appStore.together.connected"
-            placeholder="留空使用默认服务器，或填写 wss:// / https:// 地址"
-          />
-          <p v-if="isInsecureServer" class="warn-hint">
-            当前使用非加密协议（ws:// 或 http://），房间凭据和播放状态可能被读取，建议使用 wss:// 或 https://。
-          </p>
-        </div>
-
-        <div class="field">
-          <label class="field-label">房间 ID（加入时填写；创建房间由服务器分配）</label>
-          <div class="room-row">
+          <div class="field">
+            <label class="field-label">当前昵称</label>
             <input
-              v-model="roomInput"
+              v-model="nicknameInput"
               type="text"
               class="input"
               :disabled="appStore.together.connected"
-              placeholder="例如：ECHO88"
-              style="text-transform: uppercase"
+              placeholder="输入房间内展示昵称"
             />
           </div>
-        </div>
 
-        <div class="action-row">
-          <template v-if="!appStore.together.connected">
-            <button
-              type="button"
-              class="btn btn-primary"
-              :disabled="appStore.together.connecting"
-              @click="handleCreateRoom"
-            >
-              创建并连接
-            </button>
-            <button
-              type="button"
-              class="btn btn-tonal"
-              :disabled="appStore.together.connecting"
-              @click="handleJoinRoom"
-            >
-              加入房间
-            </button>
-          </template>
-          <template v-else>
-            <button type="button" class="btn btn-primary" @click="copyInvite">
-              <Icons name="copy" :size="15" />
-              复制邀请信息
-            </button>
-            <span class="badge">播放状态自动同步</span>
-            <button type="button" class="btn btn-danger" @click="handleLeaveRoom">
-              离开房间
-            </button>
-          </template>
-        </div>
-
-        <!-- 粘贴邀请解析 -->
-        <div v-if="!appStore.together.connected" class="invite-parser">
-          <label class="field-label">从邀请信息快速解析</label>
-          <div class="room-row">
+          <div class="field">
+            <label class="field-label">一起听服务器地址</label>
             <input
-              v-model="invitePasteInput"
+              v-model="serverInput"
               type="text"
               class="input"
-              placeholder="粘贴好友发来的一起听邀请文案…"
+              :disabled="appStore.together.connected"
+              placeholder="留空使用默认服务器，或填写 wss:// / https:// 地址"
             />
-            <button type="button" class="btn btn-outline" @click="handleParseInvite">
-              识别
-            </button>
+            <p v-if="isInsecureServer" class="warn-hint">
+              当前使用非加密协议（ws:// 或 http://），房间凭据和播放状态可能被读取，建议使用 wss:// 或 https://。
+            </p>
           </div>
-        </div>
 
-      </section>
+          <div class="field">
+            <label class="field-label">房间 ID（加入时填写；创建房间由服务器分配）</label>
+            <div class="room-row">
+              <input
+                v-model="roomInput"
+                type="text"
+                class="input"
+                :disabled="appStore.together.connected"
+                placeholder="例如：ECHO88"
+                style="text-transform: uppercase"
+              />
+            </div>
+          </div>
 
-      <!-- 右栏：当前同步状态、成员列表与日志 -->
-      <section class="right-col">
-        <div class="card panel">
-          <h2 class="panel-title">当前同步曲目</h2>
-          <div v-if="player.state.current" class="sync-track-card">
-            <CoverImage
-              :src="player.state.current.cover"
-              :alt="player.state.current.title"
-              :size="56"
-              :radius="10"
-            />
-            <div class="sync-track-info">
-              <div class="sync-track-title ellipsis">{{ player.state.current.title }}</div>
-              <div class="sync-track-sub ellipsis">
-                {{ player.state.current.artist || '未知歌手' }} ·
-                {{ getPlatformLabel(player.state.current.platform) }}
+          <div class="action-row">
+            <template v-if="!appStore.together.connected">
+              <button
+                type="button"
+                class="btn btn-primary"
+                :disabled="appStore.together.connecting"
+                @click="handleCreateRoom"
+              >
+                创建并连接
+              </button>
+              <button
+                type="button"
+                class="btn btn-tonal"
+                :disabled="appStore.together.connecting"
+                @click="handleJoinRoom"
+              >
+                加入房间
+              </button>
+            </template>
+            <template v-else>
+              <button type="button" class="btn btn-primary" @click="copyInvite">
+                <Icons name="copy" :size="15" />
+                复制邀请信息
+              </button>
+              <span class="badge">播放状态自动同步</span>
+              <button type="button" class="btn btn-danger" @click="handleLeaveRoom">
+                离开房间
+              </button>
+            </template>
+          </div>
+
+          <!-- 粘贴邀请解析 -->
+          <div v-if="!appStore.together.connected" class="invite-parser">
+            <label class="field-label">从邀请信息快速解析</label>
+            <div class="room-row">
+              <input
+                v-model="invitePasteInput"
+                type="text"
+                class="input"
+                placeholder="粘贴好友发来的一起听邀请文案…"
+              />
+              <button type="button" class="btn btn-outline" @click="handleParseInvite">
+                识别
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 右栏：当前同步状态、成员列表与日志 -->
+        <section class="right-col">
+          <div class="card panel">
+            <h2 class="panel-title">当前同步曲目</h2>
+            <div v-if="player.state.current" class="sync-track-card">
+              <CoverImage
+                :src="player.state.current.cover"
+                :alt="player.state.current.title"
+                :size="56"
+                :radius="10"
+              />
+              <div class="sync-track-info">
+                <div class="sync-track-title ellipsis">{{ player.state.current.title }}</div>
+                <div class="sync-track-sub ellipsis">
+                  {{ player.state.current.artist || '未知歌手' }} ·
+                  {{ getPlatformLabel(player.state.current.platform) }}
+                </div>
+                <div class="sync-track-pos">
+                  {{ player.state.playing ? '播放中' : '已暂停' }} ·
+                  {{ formatTime(player.state.positionSec) }} / {{ formatTime(player.state.durationSec) }}
+                </div>
               </div>
-              <div class="sync-track-pos">
-                {{ player.state.playing ? '播放中' : '已暂停' }} ·
-                {{ formatTime(player.state.positionSec) }} / {{ formatTime(player.state.durationSec) }}
+            </div>
+            <div v-else class="muted-empty">
+              当前没有正在播放的歌曲。播放任意在线歌曲后可自动同步至房间。
+            </div>
+          </div>
+
+          <div class="card panel">
+            <div class="panel-head">
+              <h2 class="panel-title">房间成员</h2>
+              <span class="badge">{{ appStore.together.members.length }} 人</span>
+            </div>
+            <div v-if="appStore.together.members.length" class="members-list">
+              <div v-for="m in appStore.together.members" :key="m.id" class="member-chip">
+                <Icons name="user" :size="14" />
+                <span>{{ m.name }}</span>
+                <span v-if="m.role" class="badge badge-accent">
+                  {{ m.role === 'host' ? '房主' : '听众' }}
+                </span>
+              </div>
+            </div>
+            <div v-else class="muted-empty">尚未加入房间</div>
+          </div>
+
+          <div class="card panel">
+            <div class="panel-head">
+              <h2 class="panel-title">同步日志</h2>
+              <button
+                v-if="appStore.together.logs.length"
+                type="button"
+                class="btn btn-ghost btn-sm"
+                @click="appStore.together.logs = []"
+              >
+                清空
+              </button>
+            </div>
+            <div v-if="appStore.together.logs.length" class="log-list">
+              <div
+                v-for="item in appStore.together.logs"
+                :key="item.id"
+                class="log-line"
+                :class="`log-${item.level}`"
+              >
+                <span class="log-time">{{ item.time }}</span>
+                <span class="log-text">{{ item.text }}</span>
+              </div>
+            </div>
+            <div v-else class="muted-empty">暂无连接或同步记录</div>
+          </div>
+        </section>
+      </div>
+    </template>
+
+    <!-- ==================== 局域网一起听 (LAN) 视图 ==================== -->
+    <template v-else>
+      <div class="status-bar">
+        <span class="badge" :class="lanStatusBadge.cls">
+          局域网状态：{{ lanStatusBadge.text }}
+        </span>
+        <span v-if="appStore.lanTogether.address && lanActive" class="badge tabular">
+          {{ appStore.lanTogether.address }}
+        </span>
+        <span v-if="appStore.together.connected" class="badge badge-warning">
+          当前已连接云端房间，加入局域网房间将自动退出云房间
+        </span>
+      </div>
+
+      <div v-if="appStore.lanTogether.error" class="alert-box error" role="alert">
+        <Icons name="alert" :size="18" />
+        <span>{{ appStore.lanTogether.error }}</span>
+      </div>
+
+      <div v-else-if="appStore.lanTogether.notice" class="alert-box info">
+        <Icons name="wifi" :size="18" />
+        <span>{{ appStore.lanTogether.notice }}</span>
+      </div>
+
+      <div class="together-grid">
+        <!-- 左栏：局域网发现 + 手动地址加入 -->
+        <section class="right-col">
+          <div class="card panel">
+            <div class="panel-head">
+              <h2 class="panel-title">发现局域网房间（mDNS）</h2>
+              <button
+                type="button"
+                class="btn btn-tonal btn-sm"
+                :disabled="appStore.lanTogether.discovering"
+                @click="discoverLanTogetherRooms()"
+              >
+                <Icons name="refresh" :size="14" :class="{ spin: appStore.lanTogether.discovering }" />
+                {{ appStore.lanTogether.discovering ? '扫描中（约 2 秒）…' : '扫描局域网' }}
+              </button>
+            </div>
+            <p class="field-hint">
+              通过 _neriplayer._tcp.local 发现同一 Wi-Fi / 局域网内由手机端创建的协议 9 一起听房间。
+            </p>
+
+            <div v-if="appStore.lanTogether.discoverError" class="alert-box error" role="alert">
+              <Icons name="alert" :size="16" />
+              <span>{{ appStore.lanTogether.discoverError }}</span>
+            </div>
+
+            <div v-if="appStore.lanTogether.rooms.length" class="lan-room-list">
+              <div
+                v-for="room in appStore.lanTogether.rooms"
+                :key="`${room.id}_${room.address}`"
+                class="lan-room-item card-subtle"
+              >
+                <div class="lan-room-meta">
+                  <div class="lan-room-name ellipsis">{{ room.name || room.id }}</div>
+                  <div class="lan-room-addr tabular">{{ room.address }} · ID: {{ room.id }}</div>
+                </div>
+                <button
+                  type="button"
+                  class="btn btn-primary btn-sm"
+                  :disabled="appStore.lanTogether.status === 'connecting'"
+                  @click="handleJoinDiscoveredLan(room)"
+                >
+                  加入
+                </button>
+              </div>
+            </div>
+            <div v-else-if="appStore.lanTogether.discoveredOnce && !appStore.lanTogether.discovering" class="muted-empty">
+              未发现广播中的局域网房间（可能受防火墙或路由 AP 隔离影响），可在下方手动输入 IPv4:端口加入。
+            </div>
+            <div v-else-if="!appStore.lanTogether.discovering" class="muted-empty">
+              点击右上角「扫描局域网」搜索附近房间。
+            </div>
+          </div>
+
+          <div class="card panel">
+            <h2 class="panel-title">手动地址加入局域网房间</h2>
+
+            <div class="field">
+              <label class="field-label">展示昵称</label>
+              <input
+                v-model="nicknameInput"
+                type="text"
+                class="input"
+                :disabled="lanActive"
+                placeholder="输入房间内展示昵称"
+              />
+            </div>
+
+            <div class="field">
+              <label class="field-label">局域网地址（私网 IPv4:端口）</label>
+              <input
+                v-model="lanAddressInput"
+                type="text"
+                class="input"
+                :disabled="lanActive"
+                placeholder="例如：192.168.1.10:18080"
+              />
+            </div>
+
+            <div class="field">
+              <label class="field-label">房间 ID（可选，自动发现时会自动填入）</label>
+              <input
+                v-model="lanRoomIdInput"
+                type="text"
+                class="input"
+                :disabled="lanActive"
+                placeholder="留空由服务端握手确认"
+              />
+            </div>
+
+            <div class="action-row">
+              <button
+                v-if="!lanActive"
+                type="button"
+                class="btn btn-primary"
+                @click="handleJoinLanManual"
+              >
+                <Icons name="wifi" :size="15" />
+                加入局域网房间
+              </button>
+              <template v-else>
+                <button
+                  type="button"
+                  class="btn btn-outline btn-sm"
+                  :disabled="appStore.lanTogether.status !== 'connected'"
+                  @click="sendLanTogetherControl('sync')"
+                >
+                  <Icons name="refresh" :size="14" />
+                  重新校时同步
+                </button>
+                <button type="button" class="btn btn-danger btn-sm" @click="handleLeaveLan">
+                  退出局域网房间
+                </button>
+              </template>
+            </div>
+
+            <!-- 已同步后的远程控制条 -->
+            <div v-if="appStore.lanTogether.status === 'connected'" class="lan-controls">
+              <span class="field-label">房间播放控制</span>
+              <div class="action-row">
+                <button
+                  type="button"
+                  class="btn btn-outline btn-sm"
+                  @click="sendLanTogetherControl('previous')"
+                >
+                  <Icons name="prev" :size="14" />
+                  上一首
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-primary btn-sm"
+                  @click="sendLanTogetherControl('play')"
+                >
+                  <Icons name="play" :size="14" />
+                  播放
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-outline btn-sm"
+                  @click="sendLanTogetherControl('pause')"
+                >
+                  <Icons name="pause" :size="14" />
+                  暂停
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-outline btn-sm"
+                  @click="sendLanTogetherControl('next')"
+                >
+                  <Icons name="next" :size="14" />
+                  下一首
+                </button>
               </div>
             </div>
           </div>
-          <div v-else class="muted-empty">
-            当前没有正在播放的歌曲。播放任意在线歌曲后可自动同步至房间。
-          </div>
-        </div>
+        </section>
 
-        <div class="card panel">
-          <div class="panel-head">
-            <h2 class="panel-title">房间成员</h2>
-            <span class="badge">{{ appStore.together.members.length }} 人</span>
+        <!-- 右栏：当前曲目、成员、同步队列与日志 -->
+        <section class="right-col">
+          <div class="card panel">
+            <h2 class="panel-title">当前同步曲目</h2>
+            <div v-if="player.state.current" class="sync-track-card">
+              <CoverImage
+                :src="player.state.current.cover"
+                :alt="player.state.current.title"
+                :size="56"
+                :radius="10"
+              />
+              <div class="sync-track-info">
+                <div class="sync-track-title ellipsis">{{ player.state.current.title }}</div>
+                <div class="sync-track-sub ellipsis">
+                  {{ player.state.current.artist || '未知歌手' }} ·
+                  {{ getPlatformLabel(player.state.current.platform) }}
+                </div>
+                <div class="sync-track-pos">
+                  {{ player.state.playing ? '播放中' : '已暂停' }} ·
+                  {{ formatTime(player.state.positionSec) }} / {{ formatTime(player.state.durationSec) }}
+                </div>
+              </div>
+            </div>
+            <div v-else class="muted-empty">等待房主下发曲目与播放指令。</div>
           </div>
-          <div v-if="appStore.together.members.length" class="members-list">
-            <div v-for="m in appStore.together.members" :key="m.id" class="member-chip">
-              <Icons name="user" :size="14" />
-              <span>{{ m.name }}</span>
-              <span v-if="m.role" class="badge badge-accent">
-                {{ m.role === 'host' ? '房主' : '听众' }}
-              </span>
+
+          <div class="card panel">
+            <div class="panel-head">
+              <h2 class="panel-title">局域网成员</h2>
+              <span class="badge">{{ appStore.lanTogether.members.length }} 人</span>
+            </div>
+            <div v-if="appStore.lanTogether.members.length" class="members-list">
+              <div
+                v-for="(name, idx) in appStore.lanTogether.members"
+                :key="`lan_m_${idx}_${name}`"
+                class="member-chip"
+              >
+                <Icons name="user" :size="14" />
+                <span>{{ name }}</span>
+              </div>
+            </div>
+            <div v-else class="muted-empty">尚未同步成员列表</div>
+          </div>
+
+          <div v-if="appStore.lanTogether.queue.length" class="card panel">
+            <div class="panel-head">
+              <h2 class="panel-title">已同步播放队列</h2>
+              <span class="badge tabular">{{ appStore.lanTogether.queue.length }} 首</span>
+            </div>
+            <div class="lan-queue-list">
+              <div
+                v-for="(t, idx) in appStore.lanTogether.queue.slice(0, 30)"
+                :key="`lq_${t.id}_${idx}`"
+                class="lan-queue-row"
+              >
+                <span class="log-time">{{ idx + 1 }}</span>
+                <span class="ellipsis" style="flex: 1">{{ t.title }}</span>
+                <span class="muted ellipsis" style="max-width: 120px">{{ t.artist }}</span>
+              </div>
             </div>
           </div>
-          <div v-else class="muted-empty">尚未加入房间</div>
-        </div>
 
-        <div class="card panel">
-          <div class="panel-head">
-            <h2 class="panel-title">同步日志</h2>
-            <button
-              v-if="appStore.together.logs.length"
-              type="button"
-              class="btn btn-ghost btn-sm"
-              @click="appStore.together.logs = []"
-            >
-              清空
-            </button>
-          </div>
-          <div v-if="appStore.together.logs.length" class="log-list">
-            <div
-              v-for="item in appStore.together.logs"
-              :key="item.id"
-              class="log-line"
-              :class="`log-${item.level}`"
-            >
-              <span class="log-time">{{ item.time }}</span>
-              <span class="log-text">{{ item.text }}</span>
+          <div class="card panel">
+            <div class="panel-head">
+              <h2 class="panel-title">局域网事件日志</h2>
+              <button
+                v-if="appStore.lanTogether.logs.length"
+                type="button"
+                class="btn btn-ghost btn-sm"
+                @click="appStore.lanTogether.logs = []"
+              >
+                清空
+              </button>
             </div>
+            <div v-if="appStore.lanTogether.logs.length" class="log-list">
+              <div
+                v-for="item in appStore.lanTogether.logs"
+                :key="item.id"
+                class="log-line"
+                :class="`log-${item.level}`"
+              >
+                <span class="log-time">{{ item.time }}</span>
+                <span class="log-text">{{ item.text }}</span>
+              </div>
+            </div>
+            <div v-else class="muted-empty">暂无局域网连接或校时日志</div>
           </div>
-          <div v-else class="muted-empty">暂无连接或同步记录</div>
-        </div>
-      </section>
-    </div>
+        </section>
+      </div>
+    </template>
   </div>
 </template>
 
@@ -324,7 +692,7 @@ function handleLeaveRoom(): void {
 .together-page {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
   max-width: 1120px;
 }
 
@@ -347,10 +715,48 @@ function handleLeaveRoom(): void {
   color: var(--text-secondary);
 }
 
-.status-pills {
+.mode-switch {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--radius-sm);
+  background: var(--color-muted);
+}
+
+.mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-fg-muted);
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+}
+
+.mode-btn:hover {
+  color: var(--color-fg);
+}
+
+.mode-btn.active {
+  background: var(--color-card);
+  color: var(--color-fg);
+  font-weight: 600;
+}
+
+.live-indicator {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.status-bar {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .alert-box {
@@ -396,6 +802,7 @@ function handleLeaveRoom(): void {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
 }
 
 .panel-title {
@@ -416,6 +823,12 @@ function handleLeaveRoom(): void {
   color: var(--text-secondary);
 }
 
+.field-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
 .warn-hint {
   margin: 0;
   font-size: 12px;
@@ -429,36 +842,63 @@ function handleLeaveRoom(): void {
 
 .action-row {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
+  align-items: center;
 }
 
-.invite-parser {
+.invite-parser,
+.lan-controls {
   padding-top: 12px;
   border-top: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
-.setting-row {
+.lan-room-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lan-room-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
+  gap: 10px;
+  padding: 10px 12px;
 }
 
-.setting-name {
+.lan-room-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.lan-room-name {
   font-size: 13.5px;
   font-weight: 600;
 }
 
-.setting-desc {
-  font-size: 12px;
-  color: var(--text-secondary);
+.lan-room-addr {
+  font-size: 11.5px;
+  color: var(--text-muted);
   margin-top: 2px;
+}
+
+.lan-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 200px;
+  overflow-y: auto;
+  font-size: 12.5px;
+}
+
+.lan-queue-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .sync-track-card {
@@ -535,10 +975,14 @@ function handleLeaveRoom(): void {
   color: var(--accent);
 }
 
+.muted,
 .muted-empty {
   font-size: 13px;
   color: var(--text-muted);
-  padding: 8px 0;
+}
+
+.muted-empty {
+  padding: 6px 0;
 }
 
 @media (max-width: 860px) {
