@@ -18,7 +18,6 @@ function removeAt(idx: number): void {
   const wasCurrent = idx === player.state.index;
   const remaining = player.state.queue.filter((_, i) => i !== idx);
   if (wasCurrent) {
-    // 移除正在播放的曲目：切到原位置的下一首，没有则停止，不能让 index 指向别的歌
     if (remaining.length) {
       void playTrackList(remaining, Math.min(idx, remaining.length - 1));
     } else {
@@ -34,7 +33,6 @@ function removeAt(idx: number): void {
 
 function clearQueue(): void {
   if (!player.state.queue.length) return;
-  // 通过 core 停止播放并清空，而不是只改 state 让当前曲目继续响、上下首失效
   void player.playTracks([]);
   showToast('已清空播放队列', 'info');
 }
@@ -55,12 +53,17 @@ async function locateCurrent(): Promise<void> {
 
 <template>
   <Transition name="drawer">
-    <div v-if="appStore.queueOpen" class="queue-backdrop" @click.self="appStore.queueOpen = false">
+    <div
+      v-if="appStore.queueOpen"
+      class="queue-backdrop"
+      :class="{ 'over-stage': appStore.nowPlayingOpen }"
+      @click.self="appStore.queueOpen = false"
+    >
       <aside class="queue-drawer" aria-label="播放队列">
         <div class="queue-header">
           <div>
             <h3>播放队列</h3>
-            <span class="queue-count">共 {{ player.state.queue.length }} 首</span>
+            <span class="queue-count tabular">共 {{ player.state.queue.length }} 首</span>
           </div>
           <div class="queue-header-actions">
             <button
@@ -75,6 +78,7 @@ async function locateCurrent(): Promise<void> {
               type="button"
               class="btn-icon"
               title="关闭队列"
+              aria-label="关闭播放队列"
               @click="appStore.queueOpen = false"
             >
               <Icons name="x" :size="18" />
@@ -94,7 +98,7 @@ async function locateCurrent(): Promise<void> {
             }"
             @click="playTrackList(player.state.queue, idx)"
           >
-            <span class="queue-idx">{{ idx + 1 }}</span>
+            <span class="queue-idx tabular">{{ idx + 1 }}</span>
             <CoverImage :src="track.cover" :alt="track.title" :size="40" :radius="8" />
             <div class="queue-info">
               <div class="queue-title ellipsis">{{ track.title }}</div>
@@ -102,11 +106,12 @@ async function locateCurrent(): Promise<void> {
                 {{ track.artist || '未知歌手' }} · {{ getPlatformLabel(track.platform) }}
               </div>
             </div>
-            <span class="queue-dur">{{ formatTime(track.durationSec) }}</span>
+            <span class="queue-dur tabular">{{ formatTime(track.durationSec) }}</span>
             <button
               type="button"
               class="btn-icon queue-rm"
               title="从队列移除"
+              aria-label="从队列移除"
               @click.stop="removeAt(idx)"
             >
               <Icons name="x" :size="14" />
@@ -118,12 +123,12 @@ async function locateCurrent(): Promise<void> {
           </div>
         </div>
 
-        <!-- 队列内定位当前播放圆形按钮 -->
         <button
           v-if="hasCurrentInQueue"
           type="button"
           class="queue-locate-btn"
           title="定位到正在播放的歌曲"
+          aria-label="定位到正在播放的歌曲"
           @click="locateCurrent"
         >
           <Icons name="locate" :size="18" />
@@ -136,20 +141,26 @@ async function locateCurrent(): Promise<void> {
 <style scoped>
 .queue-backdrop {
   position: fixed;
-  inset: 0 0 var(--playerbar-height) 0;
+  inset: 0 0 var(--dock-h) 0;
   z-index: 110;
-  background: rgba(0, 0, 0, 0.28);
+  background: rgba(5, 6, 18, 0.34);
   display: flex;
   justify-content: flex-end;
 }
 
+.queue-backdrop.over-stage {
+  inset: 0;
+}
+
 .queue-drawer {
   position: relative;
-  width: min(390px, 92vw);
+  width: min(372px, 92vw);
   height: 100%;
-  background: var(--bg-elevated);
-  border-left: 1px solid var(--border);
-  box-shadow: var(--shadow-lg);
+  background: var(--glass-surface-panel);
+  backdrop-filter: blur(var(--blur-panel)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--blur-panel)) saturate(var(--glass-saturate));
+  border-left: 1px solid var(--glass-edge-strong);
+  box-shadow: var(--glass-inset-top), -18px 0 48px rgba(2, 3, 14, 0.45);
   display: flex;
   flex-direction: column;
 }
@@ -158,18 +169,19 @@ async function locateCurrent(): Promise<void> {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 16px 18px;
-  border-bottom: 1px solid var(--border);
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--glass-edge);
 }
 
 .queue-header h3 {
   margin: 0;
   font-size: 16px;
+  font-weight: 700;
 }
 
 .queue-count {
   font-size: 12px;
-  color: var(--text-muted);
+  color: var(--color-fg-muted);
 }
 
 .queue-header-actions {
@@ -182,7 +194,7 @@ async function locateCurrent(): Promise<void> {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 10px 10px 64px;
+  padding: 10px 10px 68px;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -192,18 +204,26 @@ async function locateCurrent(): Promise<void> {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 7px 8px;
-  border-radius: var(--radius-md);
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
   cursor: pointer;
-  transition: background-color 0.14s ease, box-shadow 0.2s ease;
+  transition:
+    background-color var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-standard);
 }
 
 .queue-row:hover {
-  background: var(--surface-low);
+  background: var(--glass-surface-row-hover);
+  border-color: var(--glass-edge);
+  transform: translateX(2px);
 }
 
 .queue-row.playing {
-  background: var(--accent-soft);
+  background: var(--glass-surface-row-active);
+  border-color: var(--glass-edge-strong);
+  box-shadow: var(--glass-inset-soft);
 }
 
 .queue-row.flash {
@@ -214,8 +234,7 @@ async function locateCurrent(): Promise<void> {
   width: 24px;
   text-align: center;
   font-size: 12px;
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
+  color: var(--color-fg-subtle);
 }
 
 .queue-row.playing .queue-idx,
@@ -230,23 +249,24 @@ async function locateCurrent(): Promise<void> {
 }
 
 .queue-title {
-  font-size: 13.5px;
-  font-weight: 500;
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .queue-sub {
   font-size: 11.5px;
-  color: var(--text-secondary);
+  color: var(--color-fg-muted);
 }
 
 .queue-dur {
   font-size: 11.5px;
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
+  color: var(--color-fg-subtle);
 }
 
 .queue-rm {
   opacity: 0;
+  width: 28px;
+  height: 28px;
 }
 
 .queue-row:hover .queue-rm {
@@ -256,7 +276,7 @@ async function locateCurrent(): Promise<void> {
 .queue-empty {
   padding: 48px 16px;
   text-align: center;
-  color: var(--text-muted);
+  color: var(--color-fg-muted);
 }
 
 .queue-locate-btn {
@@ -266,28 +286,31 @@ async function locateCurrent(): Promise<void> {
   width: 42px;
   height: 42px;
   border-radius: 50%;
-  background: var(--bg-elevated);
+  background: var(--glass-surface-overlay);
+  backdrop-filter: blur(var(--blur-overlay));
   color: var(--accent);
-  border: 1px solid var(--border-strong);
-  box-shadow: var(--shadow-md);
+  border: 1px solid var(--glass-edge-strong);
+  box-shadow: var(--shadow-dropdown);
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  transition: transform var(--dur-fast) var(--ease-standard), background-color var(--dur-fast) var(--ease-standard);
 }
 
 .queue-locate-btn:hover {
   background: var(--accent);
   color: var(--accent-contrast);
+  transform: scale(1.06);
 }
 
 .drawer-enter-active,
 .drawer-leave-active {
-  transition: opacity 0.2s ease;
+  transition: opacity var(--dur-medium) var(--ease-emphasized-decel);
 }
 
 .drawer-enter-active .queue-drawer,
 .drawer-leave-active .queue-drawer {
-  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform var(--dur-medium) var(--ease-emphasized-decel);
 }
 
 .drawer-enter-from,

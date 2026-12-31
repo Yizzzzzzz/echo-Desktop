@@ -576,13 +576,23 @@ function handleDeletePlaylist(): void {
             <Icons name="queue" :size="15" />
           </button>
           <button
+            v-if="!isXimalayaPlatform(track.platform)"
             type="button"
             class="btn-icon"
-            v-if="!isXimalayaPlatform(track.platform)"
             title="下载"
             @click="startDownloadTrack(track)"
           >
             <Icons name="download" :size="15" />
+          </button>
+          <button
+            v-else
+            type="button"
+            class="btn-icon is-restricted"
+            disabled
+            title="喜马拉雅源因版权限制禁止下载"
+            aria-label="喜马拉雅源因版权限制禁止下载"
+          >
+            <Icons name="ban" :size="15" />
           </button>
         </div>
       </div>
@@ -692,9 +702,15 @@ function handleDeletePlaylist(): void {
   width: min(320px, 100%);
   padding: 6px 12px;
   border-radius: var(--radius-pill);
-  background: var(--surface-low);
-  border: 1px solid var(--border);
-  color: var(--text-muted);
+  background: var(--glass-surface-control);
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--glass-inset-soft);
+  color: var(--color-fg-muted);
+}
+
+.pl-search-box:focus-within {
+  border-color: var(--color-secondary);
+  background: var(--glass-surface-card-strong);
 }
 
 .pl-search-input {

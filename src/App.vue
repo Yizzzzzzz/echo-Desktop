@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { player } from './core';
 import {
   appStore,
@@ -28,6 +28,14 @@ import StatsView from './ui/views/StatsView.vue';
 initAppStore();
 
 const route = computed(() => currentRoute());
+const initialRailNoTransition = ref(true);
+
+const routeStageKey = computed(() => {
+  const r = route.value;
+  if (r.name === 'playlist') return `playlist:${r.playlistId}`;
+  if (r.name === 'remote-playlist') return `remote:${r.playlist.platform}:${r.playlist.id}`;
+  return r.name;
+});
 
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -47,6 +55,7 @@ function handleGlobalShortcuts(e: KeyboardEvent): void {
   // Esc 依次关闭弹窗 / 播放页 / 队列抽屉
   if (e.key === 'Escape') {
     if (appStore.qrModalPlatform) {
+      appStore.qrModalForceRescan = false;
       appStore.qrModalPlatform = null;
     } else if (appStore.addToPlaylistTracks) {
       appStore.addToPlaylistTracks = null;
@@ -68,6 +77,13 @@ function handleGlobalShortcuts(e: KeyboardEvent): void {
     return;
   }
 
+  if (e.key.toLowerCase() === 'l' && player.state.current) {
+    e.preventDefault();
+    appStore.nowPlayingFocusLyrics = true;
+    appStore.nowPlayingOpen = !appStore.nowPlayingOpen;
+    return;
+  }
+
   const targetEl = e.target instanceof HTMLElement ? e.target : null;
   if (e.code === 'Space' && targetEl?.closest('button, a, [role="slider"]')) return;
   if (e.code === 'Space' && player.state.current) {
@@ -81,6 +97,9 @@ function handleGlobalShortcuts(e: KeyboardEvent): void {
 
 onMounted(() => {
   window.addEventListener('keydown', handleGlobalShortcuts);
+  requestAnimationFrame(() => {
+    initialRailNoTransition.value = false;
+  });
 });
 
 onBeforeUnmount(() => {
@@ -89,37 +108,47 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="echo-shell" :class="{ 'sidebar-collapsed': appStore.settings.sidebarCollapsed }">
-    <!-- 左侧可收起导航栏 -->
+  <a href="#main-content" class="skip-link">跳转到主工作区</a>
+
+  <div
+    class="echo-shell"
+    :class="{
+      'rail-collapsed': appStore.settings.sidebarCollapsed,
+      'rail-no-transition': initialRailNoTransition,
+    }"
+  >
+    <!-- 左侧毛玻璃可收起导航栏 -->
     <SidebarNav />
 
-    <!-- 右侧主内容列（顶栏搜索 + 页面视口） -->
+    <!-- 右侧主内容列（自绘标题栏/顶栏搜索 + 页面视口） -->
     <div class="echo-main-column">
       <TopSearchBar />
 
-      <main class="echo-viewport">
-        <HomeView v-if="route.name === 'home'" />
-        <LibraryView v-else-if="route.name === 'library'" />
-        <PlaylistView
-          v-else-if="
-            route.name === 'liked' ||
-            route.name === 'playlist' ||
-            route.name === 'remote-playlist'
-          "
-        />
-        <ListenTogetherView v-else-if="route.name === 'together'" />
-        <StatsView v-else-if="route.name === 'stats'" />
-        <SettingsView v-else-if="route.name === 'settings'" />
+      <main id="main-content" class="echo-viewport" tabindex="-1">
+        <div :key="routeStageKey" class="view-stage">
+          <HomeView v-if="route.name === 'home'" />
+          <LibraryView v-else-if="route.name === 'library'" />
+          <PlaylistView
+            v-else-if="
+              route.name === 'liked' ||
+              route.name === 'playlist' ||
+              route.name === 'remote-playlist'
+            "
+          />
+          <ListenTogetherView v-else-if="route.name === 'together'" />
+          <StatsView v-else-if="route.name === 'stats'" />
+          <SettingsView v-else-if="route.name === 'settings'" />
+        </div>
       </main>
     </div>
 
-    <!-- 底部播放栏（含情绪进度条与高潮标记占位逻辑） -->
+    <!-- 底部悬浮毛玻璃播放坞（含情绪进度条与高潮标记占位逻辑） -->
     <PlayerBar />
 
-    <!-- 播放队列侧滑抽屉 -->
+    <!-- 播放队列毛玻璃抽屉 -->
     <QueueDrawer />
 
-    <!-- 全屏沉浸播放页与逐字歌词 -->
+    <!-- 全屏沉浸播放页与逐字歌词舞台 -->
     <NowPlayingOverlay />
 
     <!-- 全局弹窗：五平台扫码登录 / 添加到歌单 / 新建歌单 -->

@@ -16,12 +16,14 @@ import {
   clearSearchHistory,
   clearXimalayaResumes,
   currentRoute,
+  GLASS_THEMES,
   handleDeleteSources,
   handleImportSource,
   handleProbeSources,
   handleRestoreDefaultSources,
   handleToggleSource,
   logoutPlatformAccount,
+  openAccountQrModal,
   refreshAccounts,
   refreshSources,
   savePlatformAccount,
@@ -331,7 +333,7 @@ onMounted(() => {
             <button
               type="button"
               class="btn btn-primary btn-sm"
-              @click="appStore.qrModalPlatform = p.id"
+              @click="openAccountQrModal(p.id, { forceRescan: Boolean(appStore.accounts[p.id]?.cookie) })"
             >
               <Icons name="qr" :size="14" />
               {{ appStore.accounts[p.id]?.cookie ? '重新扫码' : '扫码登录' }}
@@ -530,16 +532,37 @@ onMounted(() => {
 
     <!-- 3. 外观与主题 -->
     <section
-      v-if="matchesSection(['主题', '外观', '深色', '浅色', '封面取色', '强调色', '情绪进度条', '高潮'])"
+      v-if="matchesSection(['主题', '外观', '毛玻璃', '午夜', 'OLED', '深色', '浅色', '封面取色', '强调色', '情绪进度条', '高潮', '动效', '减少动态'])"
       id="settings-appearance"
       class="card section-card"
     >
-      <h2>外观与主题</h2>
+      <h2>外观与毛玻璃主题</h2>
+
+      <div class="glass-theme-block">
+        <div class="setting-label">桌面毛玻璃主题</div>
+        <div class="setting-hint">支持午夜 OLED、极夜纯黑与晨曦浅色三种分级毛玻璃视觉方案</div>
+        <div class="theme-cards">
+          <button
+            v-for="t in GLASS_THEMES"
+            :key="t.id"
+            type="button"
+            class="theme-card-btn"
+            :aria-pressed="appStore.settings.glassTheme === t.id && appStore.settings.colorMode !== 'system'"
+            @click="updateSettings('glassTheme', t.id)"
+          >
+            <div class="theme-swatches">
+              <span v-for="(sw, idx) in t.swatches" :key="idx" :style="{ background: sw }" />
+            </div>
+            <div class="theme-card-name">{{ t.name }}</div>
+            <div class="theme-card-desc">{{ t.desc }}</div>
+          </button>
+        </div>
+      </div>
 
       <div class="setting-row">
         <div>
-          <div class="setting-label">外观模式</div>
-          <div class="setting-hint">支持跟随系统或手动固定浅色 / 深色模式</div>
+          <div class="setting-label">跟随系统明暗</div>
+          <div class="setting-hint">可切换为跟随操作系统深浅色模式或固定当前主题</div>
         </div>
         <div class="segmented">
           <button
@@ -556,7 +579,7 @@ onMounted(() => {
       </div>
 
       <div class="preset-block">
-        <div class="setting-label">平台主题预设</div>
+        <div class="setting-label">强调色预设</div>
         <div class="preset-grid">
           <button
             v-for="preset in THEME_PRESETS"
@@ -579,9 +602,9 @@ onMounted(() => {
 
       <div class="setting-row">
         <div>
-          <div class="setting-label">封面取色（仅作强调色）</div>
+          <div class="setting-label">封面取色（强调色与氛围光晕）</div>
           <div class="setting-hint">
-            从当前播放专辑封面提取主色作为按钮与高亮强调色，不改变背景与卡片底色
+            从当前播放专辑封面提取主色作为按钮与高亮强调色，并柔和点缀毛玻璃背景光晕
           </div>
         </div>
         <div class="inline-right">
@@ -595,6 +618,8 @@ onMounted(() => {
             type="button"
             class="switch"
             :class="{ checked: appStore.settings.coverAccentEnabled }"
+            :aria-checked="appStore.settings.coverAccentEnabled"
+            role="switch"
             @click="updateSettings('coverAccentEnabled', !appStore.settings.coverAccentEnabled)"
           >
             <span class="switch-thumb" />
@@ -613,7 +638,28 @@ onMounted(() => {
           type="button"
           class="switch"
           :class="{ checked: appStore.settings.moodProgressEnabled }"
+          :aria-checked="appStore.settings.moodProgressEnabled"
+          role="switch"
           @click="updateSettings('moodProgressEnabled', !appStore.settings.moodProgressEnabled)"
+        >
+          <span class="switch-thumb" />
+        </button>
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-label">减少动态效果（Reduced Motion）</div>
+          <div class="setting-hint">
+            关闭界面过渡动画与逐字扫光动效（同时自动尊重系统 prefers-reduced-motion 设置）
+          </div>
+        </div>
+        <button
+          type="button"
+          class="switch"
+          :class="{ checked: appStore.settings.reducedMotion }"
+          :aria-checked="appStore.settings.reducedMotion"
+          role="switch"
+          @click="updateSettings('reducedMotion', !appStore.settings.reducedMotion)"
         >
           <span class="switch-thumb" />
         </button>
@@ -630,8 +676,8 @@ onMounted(() => {
 
       <div class="setting-row wrap">
         <div>
-          <div class="setting-label">默认播放音质</div>
-          <div class="setting-hint">实际播放将按平台权限与音源竞速自动匹配最接近音质</div>
+          <div class="setting-label">音源检测目标音质</div>
+          <div class="setting-hint">当前播放与下载引擎固定优先请求 320kbps，此项仅用于沉浸页手动检测音源时指定探测档位</div>
         </div>
         <div class="quality-row">
           <button
@@ -727,120 +773,122 @@ onMounted(() => {
     </section>
 
     <!-- Cookie 手动导入弹窗 -->
-    <div
-      v-if="cookieModalPlatform"
-      class="modal-backdrop"
-      @click.self="cookieModalPlatform = null"
-    >
-      <div class="modal-panel">
-        <div class="modal-header">
-          <h3 class="modal-title">粘贴 {{ getPlatformLabel(cookieModalPlatform) }} Cookie</h3>
-          <button type="button" class="btn-icon" @click="cookieModalPlatform = null">
-            <Icons name="x" :size="18" />
-          </button>
-        </div>
-        <div class="modal-body">
-          <label class="setting-label">昵称（可选）</label>
-          <input
-            v-model="nicknameDraft"
-            type="text"
-            class="input"
-            placeholder="便于在侧栏账号卡辨识"
-          />
-          <label class="setting-label">Cookie 内容</label>
-          <textarea
-            v-model="cookieDraft"
-            class="textarea"
-            placeholder="请粘贴完整的平台 Cookie 字符串…"
-          />
-        </div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-ghost" @click="cookieModalPlatform = null">
-            取消
-          </button>
-          <button type="button" class="btn btn-primary" @click="submitCookieModal">
-            保存凭据
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <!-- 自定义音源导入弹窗 -->
-    <div v-if="importMode" class="modal-backdrop" @click.self="importMode = null">
-      <div class="modal-panel">
-        <div class="modal-header">
-          <h3 class="modal-title">
-            {{
-              importMode === 'paste'
-                ? '粘贴自定义音源脚本'
-                : importMode === 'url'
-                  ? '通过链接导入音源'
-                  : '批量导入音源链接'
-            }}
-          </h3>
-          <button type="button" class="btn-icon" @click="importMode = null">
-            <Icons name="x" :size="18" />
-          </button>
-        </div>
-        <div class="modal-body">
-          <input
-            v-if="importMode === 'url'"
-            v-model="importInput"
-            type="url"
-            class="input"
-            placeholder="https://example.com/source.js"
-          />
-          <textarea
-            v-else
-            v-model="importInput"
-            class="textarea"
-            style="min-height: 180px"
-            :placeholder="
-              importMode === 'paste'
-                ? '在此粘贴完整的 LX 音源 JS 脚本内容…'
-                : '每行输入一个 http:// 或 https:// 音源脚本链接，支持空格或逗号分隔…'
-            "
-          />
-          <p v-if="importFeedback" class="import-feedback">{{ importFeedback }}</p>
-        </div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-ghost" :disabled="importBusy" @click="importMode = null">
-            取消
-          </button>
-          <button
-            type="button"
-            class="btn btn-primary"
-            :disabled="importBusy"
-            @click="submitImportSource"
-          >
-            {{ importBusy ? '正在导入…' : '确认导入' }}
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <!-- 音源脚本详情查看弹窗 -->
-    <div v-if="inspectingSource" class="modal-backdrop" @click.self="inspectingSource = null">
-      <div class="modal-panel" style="width: min(680px, 100%)">
-        <div class="modal-header">
-          <h3 class="modal-title">音源详情 · {{ inspectingSource.name }}</h3>
-          <button type="button" class="btn-icon" @click="inspectingSource = null">
-            <Icons name="x" :size="18" />
-          </button>
-        </div>
-        <div class="modal-body">
-          <div class="inspect-meta">
-            <span class="badge">ID：{{ inspectingSource.id }}</span>
-            <span class="badge">来源：{{ formatSourceOrigin(inspectingSource.origin) }}</span>
-            <span class="badge">状态：{{ inspectingSource.enabled ? '已启用' : '已停用' }}</span>
+    <Teleport to="body">
+      <div
+        v-if="cookieModalPlatform"
+        class="modal-backdrop"
+        @click.self="cookieModalPlatform = null"
+      >
+        <div class="modal-panel">
+          <div class="modal-header">
+            <h3 class="modal-title">粘贴 {{ getPlatformLabel(cookieModalPlatform) }} Cookie</h3>
+            <button type="button" class="btn-icon" @click="cookieModalPlatform = null">
+              <Icons name="x" :size="18" />
+            </button>
           </div>
-          <pre class="code-preview">{{ inspectingSource.text }}</pre>
-        </div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-primary" @click="inspectingSource = null">关闭</button>
+          <div class="modal-body">
+            <label class="setting-label">昵称（可选）</label>
+            <input
+              v-model="nicknameDraft"
+              type="text"
+              class="input"
+              placeholder="便于在侧栏账号卡辨识"
+            />
+            <label class="setting-label">Cookie 内容</label>
+            <textarea
+              v-model="cookieDraft"
+              class="textarea"
+              placeholder="请粘贴完整的平台 Cookie 字符串…"
+            />
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-ghost" @click="cookieModalPlatform = null">
+              取消
+            </button>
+            <button type="button" class="btn btn-primary" @click="submitCookieModal">
+              保存凭据
+            </button>
+          </div>
         </div>
       </div>
-    </div>
+
+      <!-- 自定义音源导入弹窗 -->
+      <div v-if="importMode" class="modal-backdrop" @click.self="importMode = null">
+        <div class="modal-panel">
+          <div class="modal-header">
+            <h3 class="modal-title">
+              {{
+                importMode === 'paste'
+                  ? '粘贴自定义音源脚本'
+                  : importMode === 'url'
+                    ? '通过链接导入音源'
+                    : '批量导入音源链接'
+              }}
+            </h3>
+            <button type="button" class="btn-icon" @click="importMode = null">
+              <Icons name="x" :size="18" />
+            </button>
+          </div>
+          <div class="modal-body">
+            <input
+              v-if="importMode === 'url'"
+              v-model="importInput"
+              type="url"
+              class="input"
+              placeholder="https://example.com/source.js"
+            />
+            <textarea
+              v-else
+              v-model="importInput"
+              class="textarea"
+              style="min-height: 180px"
+              :placeholder="
+                importMode === 'paste'
+                  ? '在此粘贴完整的 LX 音源 JS 脚本内容…'
+                  : '每行输入一个 http:// 或 https:// 音源脚本链接，支持空格或逗号分隔…'
+              "
+            />
+            <p v-if="importFeedback" class="import-feedback">{{ importFeedback }}</p>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-ghost" :disabled="importBusy" @click="importMode = null">
+              取消
+            </button>
+            <button
+              type="button"
+              class="btn btn-primary"
+              :disabled="importBusy"
+              @click="submitImportSource"
+            >
+              {{ importBusy ? '正在导入…' : '确认导入' }}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 音源脚本详情查看弹窗 -->
+      <div v-if="inspectingSource" class="modal-backdrop" @click.self="inspectingSource = null">
+        <div class="modal-panel" style="width: min(680px, 100%)">
+          <div class="modal-header">
+            <h3 class="modal-title">音源详情 · {{ inspectingSource.name }}</h3>
+            <button type="button" class="btn-icon" @click="inspectingSource = null">
+              <Icons name="x" :size="18" />
+            </button>
+          </div>
+          <div class="modal-body">
+            <div class="inspect-meta">
+              <span class="badge">ID：{{ inspectingSource.id }}</span>
+              <span class="badge">来源：{{ formatSourceOrigin(inspectingSource.origin) }}</span>
+              <span class="badge">状态：{{ inspectingSource.enabled ? '已启用' : '已停用' }}</span>
+            </div>
+            <pre class="code-preview">{{ inspectingSource.text }}</pre>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-primary" @click="inspectingSource = null">关闭</button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -878,9 +926,77 @@ onMounted(() => {
   width: min(340px, 100%);
   padding: 6px 12px;
   border-radius: var(--radius-pill);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
-  color: var(--text-muted);
+  background: var(--glass-surface-control);
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--glass-inset-soft);
+  color: var(--color-fg-muted);
+}
+
+.settings-search:focus-within {
+  border-color: var(--color-secondary);
+  background: var(--glass-surface-card-strong);
+}
+
+.glass-theme-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.theme-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.theme-card-btn {
+  padding: 13px;
+  border-radius: var(--radius-md);
+  border: 2px solid var(--glass-edge);
+  background: var(--glass-surface-control);
+  box-shadow: var(--glass-inset-soft);
+  text-align: left;
+  transition:
+    border-color var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-standard);
+}
+
+.theme-card-btn:hover {
+  border-color: var(--glass-edge-strong);
+  transform: translateY(-1px);
+}
+
+.theme-card-btn[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--glass-surface-row-active);
+}
+
+.theme-swatches {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.theme-swatches span {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+}
+
+.theme-card-name {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--color-fg);
+}
+
+.theme-card-desc {
+  font-size: 11.5px;
+  color: var(--color-fg-muted);
+  margin-top: 3px;
+  line-height: 1.45;
 }
 
 .settings-search-input {
@@ -1120,22 +1236,23 @@ onMounted(() => {
 .segmented {
   display: inline-flex;
   padding: 3px;
-  border-radius: var(--radius-md);
-  background: var(--surface-low);
+  border-radius: var(--radius-sm);
+  background: var(--glass-surface-control);
+  border: 1px solid var(--glass-edge);
 }
 
 .seg-btn {
   padding: 5px 12px;
-  border-radius: 8px;
+  border-radius: 6px;
   font-size: 12.5px;
-  color: var(--text-secondary);
+  color: var(--color-fg-muted);
 }
 
 .seg-btn.active {
-  background: var(--bg-elevated);
-  color: var(--text);
+  background: var(--glass-surface-card-strong);
+  color: var(--color-fg);
   font-weight: 600;
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--glass-inset-soft);
 }
 
 .preset-block {
@@ -1158,10 +1275,17 @@ onMounted(() => {
   gap: 8px;
   padding: 7px 14px;
   border-radius: var(--radius-pill);
-  background: var(--surface-low);
-  border: 1.5px solid transparent;
+  background: var(--glass-surface-control);
+  border: 1.5px solid var(--glass-edge);
   font-size: 13px;
   font-weight: 500;
+  color: var(--color-fg-muted);
+  transition: border-color var(--dur-fast) var(--ease-standard), background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+}
+
+.preset-chip:hover {
+  border-color: var(--glass-edge-strong);
+  color: var(--color-fg);
 }
 
 .preset-chip.active {

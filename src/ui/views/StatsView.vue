@@ -254,57 +254,59 @@ function executeClearEvents(): void {
     </div>
 
     <!-- 三步确认清空弹窗（对齐 iOS/Android 播放统计防误触设计） -->
-    <div v-if="clearStep > 0" class="modal-backdrop" @click.self="clearStep = 0">
-      <div class="modal-panel" style="max-width: 420px">
-        <div class="modal-header">
-          <h3 class="modal-title">
-            {{
-              clearStep === 1
-                ? '清空详细节律记录'
-                : clearStep === 2
-                  ? '再次确认'
-                  : '最后确认'
-            }}
-          </h3>
-          <button type="button" class="btn-icon" @click="clearStep = 0">
-            <Icons name="x" :size="18" />
-          </button>
-        </div>
-        <div class="modal-body">
-          <p v-if="clearStep === 1" class="confirm-text">
-            将删除本地记录的 {{ appStore.playEvents.length }} 条时间节律与歌手明细数据，此操作不可恢复。是否继续？
-          </p>
-          <p v-else-if="clearStep === 2" class="confirm-text">
-            注意：该操作将清空按星期/24小时节律与歌手明细，核心汇总统计仍保留。确认继续吗？
-          </p>
-          <p v-else class="confirm-text" style="color: var(--danger)">
-            这是最后一次确认：点击下方按钮后将立即清除本地详细播放事件。
-          </p>
-        </div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-ghost" @click="clearStep = 0">取消</button>
-          <button
-            v-if="clearStep === 1"
-            type="button"
-            class="btn btn-outline"
-            @click="clearStep = 2"
-          >
-            继续
-          </button>
-          <button
-            v-else-if="clearStep === 2"
-            type="button"
-            class="btn btn-outline"
-            @click="clearStep = 3"
-          >
-            我确定
-          </button>
-          <button v-else type="button" class="btn btn-danger" @click="executeClearEvents">
-            确认清空
-          </button>
+    <Teleport to="body">
+      <div v-if="clearStep > 0" class="modal-backdrop" @click.self="clearStep = 0">
+        <div class="modal-panel" style="max-width: 420px">
+          <div class="modal-header">
+            <h3 class="modal-title">
+              {{
+                clearStep === 1
+                  ? '清空详细节律记录'
+                  : clearStep === 2
+                    ? '再次确认'
+                    : '最后确认'
+              }}
+            </h3>
+            <button type="button" class="btn-icon" @click="clearStep = 0">
+              <Icons name="x" :size="18" />
+            </button>
+          </div>
+          <div class="modal-body">
+            <p v-if="clearStep === 1" class="confirm-text">
+              将删除本地记录的 {{ appStore.playEvents.length }} 条时间节律与歌手明细数据，此操作不可恢复。是否继续？
+            </p>
+            <p v-else-if="clearStep === 2" class="confirm-text">
+              注意：该操作将清空按星期/24小时节律与歌手明细，核心汇总统计仍保留。确认继续吗？
+            </p>
+            <p v-else class="confirm-text" style="color: var(--danger)">
+              这是最后一次确认：点击下方按钮后将立即清除本地详细播放事件。
+            </p>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-ghost" @click="clearStep = 0">取消</button>
+            <button
+              v-if="clearStep === 1"
+              type="button"
+              class="btn btn-outline"
+              @click="clearStep = 2"
+            >
+              继续
+            </button>
+            <button
+              v-else-if="clearStep === 2"
+              type="button"
+              class="btn btn-outline"
+              @click="clearStep = 3"
+            >
+              我确定
+            </button>
+            <button v-else type="button" class="btn btn-danger" @click="executeClearEvents">
+              确认清空
+            </button>
+          </div>
         </div>
       </div>
-    </div>
+    </Teleport>
   </div>
 </template>
 
@@ -394,21 +396,23 @@ function executeClearEvents(): void {
 .segmented {
   display: inline-flex;
   padding: 3px;
-  border-radius: var(--radius-md);
-  background: var(--surface-low);
+  border-radius: var(--radius-sm);
+  background: var(--glass-surface-control);
+  border: 1px solid var(--glass-edge);
 }
 
 .seg-btn {
   padding: 4px 10px;
-  border-radius: 7px;
+  border-radius: 6px;
   font-size: 12px;
-  color: var(--text-secondary);
+  color: var(--color-fg-muted);
 }
 
 .seg-btn.active {
-  background: var(--bg-elevated);
-  color: var(--text);
+  background: var(--glass-surface-card-strong);
+  color: var(--color-fg);
   font-weight: 600;
+  box-shadow: var(--glass-inset-soft);
 }
 
 .platform-bars {
@@ -511,7 +515,7 @@ function executeClearEvents(): void {
 }
 
 .rank-row:not(.static):hover {
-  background: var(--surface-low);
+  background: var(--glass-surface-row-hover);
 }
 
 .rank-row.static {

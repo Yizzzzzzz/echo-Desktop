@@ -500,9 +500,10 @@ function handleLeaveRoom(): void {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 10px;
+  padding: 6px 11px;
   border-radius: var(--radius-pill);
-  background: var(--surface-low);
+  background: var(--glass-surface-control);
+  border: 1px solid var(--glass-edge);
   font-size: 13px;
 }
 

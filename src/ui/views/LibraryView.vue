@@ -19,8 +19,10 @@ import {
   getPrimaryLoggedInAccount,
   isTrackLiked,
   navigate,
+  openAccountQrModal,
   playTrackList,
   removeDownloadRecord,
+  replaceCurrentRoute,
   startDownloadTrack,
   toggleFavoritePlaylist,
   toggleLikeTrack,
@@ -51,6 +53,13 @@ watch(
   },
   { immediate: true },
 );
+
+watch(activeTab, (tab) => {
+  const r = currentRoute();
+  if (r.name === 'library' && r.tab !== tab) {
+    replaceCurrentRoute({ name: 'library', tab });
+  }
+});
 
 const primaryAccount = computed(() => getPrimaryLoggedInAccount());
 
@@ -129,10 +138,10 @@ function confirmDeletePlaylist(id: string, name: string): void {
         <button
           type="button"
           class="btn btn-primary"
-          @click="navigate({ name: 'settings', section: 'accounts' })"
+          @click="openAccountQrModal()"
         >
           <Icons name="qr" :size="16" />
-          账号管理
+          扫码登录
         </button>
       </div>
     </section>
@@ -376,13 +385,23 @@ function confirmDeletePlaylist(id: string, name: string): void {
               <Icons name="queue" :size="15" />
             </button>
             <button
+              v-if="!isXimalayaPlatform(track.platform)"
               type="button"
               class="btn-icon"
-              v-if="!isXimalayaPlatform(track.platform)"
               title="下载"
               @click="startDownloadTrack(track)"
             >
               <Icons name="download" :size="15" />
+            </button>
+            <button
+              v-else
+              type="button"
+              class="btn-icon is-restricted"
+              disabled
+              title="喜马拉雅源因版权限制禁止下载"
+              aria-label="喜马拉雅源因版权限制禁止下载"
+            >
+              <Icons name="ban" :size="15" />
             </button>
           </div>
         </div>
@@ -511,8 +530,12 @@ function confirmDeletePlaylist(id: string, name: string): void {
   justify-content: space-between;
   gap: 16px;
   padding: 20px 24px;
-  border-radius: var(--radius-xl);
+  border-radius: var(--radius-lg);
   background: linear-gradient(135deg, var(--header-grad-start), var(--header-grad-end));
+  backdrop-filter: blur(var(--blur-chrome)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--blur-chrome)) saturate(var(--glass-saturate));
+  border: 1px solid var(--glass-edge-strong);
+  box-shadow: var(--shadow-card);
   color: var(--header-text);
   flex-wrap: wrap;
 }

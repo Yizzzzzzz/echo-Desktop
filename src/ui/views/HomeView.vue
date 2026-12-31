@@ -408,8 +408,12 @@ onMounted(() => {
   justify-content: space-between;
   gap: 16px;
   padding: 22px 26px;
-  border-radius: var(--radius-xl);
+  border-radius: var(--radius-lg);
   background: linear-gradient(135deg, var(--header-grad-start), var(--header-grad-end));
+  backdrop-filter: blur(var(--blur-chrome)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--blur-chrome)) saturate(var(--glass-saturate));
+  border: 1px solid var(--glass-edge-strong);
+  box-shadow: var(--shadow-card);
   color: var(--header-text);
   flex-wrap: wrap;
 }
@@ -443,17 +447,20 @@ onMounted(() => {
   align-items: center;
   gap: 13px;
   padding: 14px 16px;
-  border-radius: var(--radius-lg);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--glass-surface-card);
+  backdrop-filter: blur(var(--blur-chrome)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--blur-chrome)) saturate(var(--glass-saturate));
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--shadow-card);
   text-align: left;
-  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+  transition: transform var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard), background-color var(--dur-fast) var(--ease-standard);
 }
 
 .quick-card:hover {
   transform: translateY(-2px);
-  border-color: var(--border-strong);
-  box-shadow: var(--shadow-sm);
+  border-color: var(--glass-edge-strong);
+  background: var(--glass-surface-card-strong);
 }
 
 .quick-icon {
@@ -508,21 +515,25 @@ onMounted(() => {
 }
 
 .continue-card {
-  width: 132px;
+  width: 134px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 8px;
+  padding: 9px;
   border-radius: var(--radius-md);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
+  background: var(--glass-surface-card);
+  backdrop-filter: blur(var(--blur-chrome)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--blur-chrome)) saturate(var(--glass-saturate));
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--shadow-card);
   text-align: left;
-  transition: background-color 0.14s ease, transform 0.14s ease;
+  transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard), transform var(--dur-fast) var(--ease-standard);
 }
 
 .continue-card:hover {
-  background: var(--surface-low);
+  background: var(--glass-surface-card-strong);
+  border-color: var(--glass-edge-strong);
   transform: translateY(-2px);
 }
 
@@ -653,19 +664,24 @@ onMounted(() => {
   gap: 10px;
   padding: 8px 10px;
   border-radius: var(--radius-md);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
+  background: var(--glass-surface-card);
+  backdrop-filter: blur(var(--blur-chrome)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--blur-chrome)) saturate(var(--glass-saturate));
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--shadow-card);
   cursor: pointer;
-  transition: background-color 0.14s ease, border-color 0.14s ease;
+  transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard), transform var(--dur-fast) var(--ease-standard);
 }
 
 .song-mini-card:hover {
-  background: var(--surface-low);
+  background: var(--glass-surface-row-hover);
+  border-color: var(--glass-edge-strong);
+  transform: translateX(2px);
 }
 
 .song-mini-card.playing {
-  background: var(--accent-soft);
-  border-color: var(--accent);
+  background: var(--glass-surface-row-active);
+  border-color: var(--glass-edge-strong);
 }
 
 .song-mini-info {

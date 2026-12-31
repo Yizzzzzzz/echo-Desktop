@@ -1,10 +1,8 @@
 <script setup lang="ts">
 /**
- * 沉浸式播放页与逐字歌词 / 喜马拉雅字幕视图
- * 对照 iOS FullPlayerView.swift / LyricsView.swift 与 Android NowPlayingScreen / LyricsScreen：
- * - 左侧大封面 + 曲目信息 + 收藏 / 加歌单 / 下载（喜马拉雅禁用） / 所属专辑 / 队列
- * - 右侧逐字歌词优先（QQ QRC 逐词高亮），点击歌词行定位播放，手动滚动 4 秒内不抢焦点
- * - 底部集成情绪进度条（含高潮标记占位）与完整播放控制
+ * 沉浸式毛玻璃播放页与逐字歌词 / 喜马拉雅字幕舞台
+ * - 视觉对齐演示页 .stage-overlay（34px 面板毛玻璃 + 封面氛围径向光晕）
+ * - 保留完整核心功能：QQ QRC 逐词高亮、点击歌词行跳转、手动滚动 4 秒不抢焦点、喜马拉雅专辑直达与禁下载、音源信息检测、情绪进度条
  */
 import { computed, nextTick, ref, watch } from 'vue';
 import { fetchLyrics, player, resolveTrack, type LyricLine } from '../../core';
@@ -23,12 +21,14 @@ import {
   formatTime,
   getPlatformColor,
   getPlatformLabel,
+  isTauriRuntime,
   isXimalayaPlatform,
   toChineseError,
 } from '../utils/format';
 import CoverImage from './CoverImage.vue';
 import Icons from './Icons.vue';
 import MoodProgressBar from './MoodProgressBar.vue';
+import WindowControls from './WindowControls.vue';
 
 const lyrics = ref<LyricLine[]>([]);
 const lyricsLoading = ref(false);
@@ -43,8 +43,8 @@ let manualScrollUntil = 0;
 
 const current = computed(() => player.state.current);
 const isXimalaya = computed(() => isXimalayaPlatform(current.value?.platform));
-
 const hasWordTiming = computed(() => lyrics.value.some((l) => l.words && l.words.length > 0));
+const tauriEnv = computed(() => isTauriRuntime());
 
 const activeLineIndex = computed(() => {
   if (!lyrics.value.length) return -1;
@@ -179,7 +179,6 @@ function handleSeek(sec: number): void {
 async function inspectAudioSource(): Promise<void> {
   const track = current.value;
   if (!track || probingSource.value) return;
-  // 正在播放时直接读 player 已解析的音源，不再额外竞速解析冒充「当前音源」
   const playing = player.resolved;
   if (playing) {
     const ext = playing.extension ? ` · ${playing.extension.toUpperCase()}` : '';
@@ -228,31 +227,34 @@ watch(
     <section
       v-if="appStore.nowPlayingOpen && current"
       class="np-overlay"
-      aria-label="正在播放"
+      :class="{ 'is-reduced-motion': appStore.settings.reducedMotion }"
+      role="dialog"
+      aria-modal="true"
+      aria-label="沉浸式逐字歌词舞台"
     >
-      <!-- 背景微弱氛围层（仅使用强调色点缀，保持深色沉浸可读性） -->
-      <div class="np-atmosphere" />
-
-      <!-- 顶栏 -->
-      <header class="np-header">
-        <button
-          type="button"
-          class="np-icon-btn"
-          title="收起播放页 (Esc)"
-          @click="appStore.nowPlayingOpen = false"
-        >
-          <Icons name="chevron-down" :size="22" />
-        </button>
-
-        <div class="np-header-center">
+      <!-- 顶栏（兼无边框窗口拖动区与窗口控制按钮） -->
+      <header class="np-header" data-tauri-drag-region>
+        <div class="np-header-left">
+          <button
+            type="button"
+            class="np-icon-btn"
+            title="收起播放页 (Esc)"
+            aria-label="收起沉浸式逐字歌词舞台"
+            @click="appStore.nowPlayingOpen = false"
+          >
+            <Icons name="chevron-down" :size="22" />
+          </button>
+          <span class="stage-tag">沉浸式逐字歌词舞台</span>
           <span class="np-source-badge" :style="{ borderColor: getPlatformColor(current.platform) }">
             {{ getPlatformLabel(current.platform) }}
           </span>
           <span v-if="isXimalaya" class="np-source-badge">喜马拉雅 · 断点续播 / 字幕</span>
-          <span v-else-if="hasWordTiming && appStore.settings.preferWordLyrics" class="np-source-badge">
+          <span v-else-if="hasWordTiming && appStore.settings.preferWordLyrics" class="np-source-badge is-accent">
             逐字歌词
           </span>
         </div>
+
+        <div class="np-drag-spacer" data-tauri-drag-region />
 
         <div class="np-header-right">
           <button
@@ -262,7 +264,7 @@ watch(
             title="切换逐字高亮显示"
             @click="updateSettings('preferWordLyrics', !appStore.settings.preferWordLyrics)"
           >
-            逐字
+            逐字：{{ appStore.settings.preferWordLyrics ? '开' : '关' }}
           </button>
           <button
             type="button"
@@ -276,29 +278,43 @@ watch(
             type="button"
             class="np-icon-btn"
             title="重新获取歌词"
+            aria-label="重新获取歌词"
             @click="loadLyricsForCurrent"
           >
             <Icons name="refresh" :size="17" :class="{ spin: lyricsLoading }" />
           </button>
+          <button
+            type="button"
+            class="np-chip-btn"
+            @click="appStore.nowPlayingOpen = false"
+          >
+            退出 (Esc)
+          </button>
+
+          <div v-if="tauriEnv" class="window-controls-slot">
+            <WindowControls />
+          </div>
         </div>
       </header>
 
       <!-- 主体双栏：左封面信息 + 右逐字歌词/字幕 -->
       <div class="np-main">
         <div class="np-left">
-          <div class="np-cover-wrap">
-            <CoverImage :src="current.cover" :alt="current.title" :size="300" :radius="20" />
-          </div>
+          <div class="np-track-head">
+            <div class="np-cover-wrap">
+              <CoverImage :src="current.cover" :alt="current.title" :size="300" :radius="22" />
+            </div>
 
-          <div class="np-meta">
-            <h1 class="np-title">{{ current.title }}</h1>
-            <p class="np-artist">
-              {{ current.artist || '未知歌手' }}
-              <template v-if="current.album"> · {{ current.album }}</template>
-            </p>
-            <p v-if="player.state.error" class="np-error">
-              播放异常：{{ player.state.error }}
-            </p>
+            <div class="np-meta">
+              <h1 class="np-title">{{ current.title }}</h1>
+              <p class="np-artist">
+                {{ current.artist || '未知歌手' }}
+                <template v-if="current.album"> · {{ current.album }}</template>
+              </p>
+              <p v-if="player.state.error" class="np-error">
+                播放异常：{{ player.state.error }}
+              </p>
+            </div>
           </div>
 
           <div class="np-actions">
@@ -308,7 +324,7 @@ watch(
               :class="{ liked: isTrackLiked(current) }"
               @click="toggleLikeTrack(current)"
             >
-              <Icons :name="isTrackLiked(current) ? 'heart-filled' : 'heart'" :size="16" />
+              <Icons :name="isTrackLiked(current) ? 'heart-filled' : 'heart'" :size="15" />
               <span>{{ isTrackLiked(current) ? '已喜欢' : '喜欢' }}</span>
             </button>
 
@@ -317,7 +333,7 @@ watch(
               class="np-action-pill"
               @click="appStore.addToPlaylistTracks = [current]"
             >
-              <Icons name="playlist-add" :size="16" />
+              <Icons name="playlist-add" :size="15" />
               <span>加入歌单</span>
             </button>
 
@@ -327,7 +343,7 @@ watch(
               class="np-action-pill"
               @click="openXimalayaAlbum"
             >
-              <Icons name="playlist" :size="16" />
+              <Icons name="playlist" :size="15" />
               <span>打开专辑</span>
             </button>
 
@@ -338,7 +354,7 @@ watch(
               title="查看当前曲目解析到的可用音源"
               @click="inspectAudioSource"
             >
-              <Icons name="waveform" :size="16" />
+              <Icons name="waveform" :size="15" />
               <span>{{ probingSource ? '检测中…' : resolvedSourceHint || '音源信息' }}</span>
             </button>
 
@@ -349,8 +365,18 @@ watch(
               title="下载到本地"
               @click="startDownloadTrack(current)"
             >
-              <Icons name="download" :size="16" />
+              <Icons name="download" :size="15" />
               <span>下载</span>
+            </button>
+            <button
+              v-else
+              type="button"
+              class="np-action-pill is-restricted"
+              disabled
+              title="喜马拉雅源因版权限制禁止下载"
+            >
+              <Icons name="ban" :size="15" />
+              <span>禁下载</span>
             </button>
           </div>
         </div>
@@ -392,7 +418,7 @@ watch(
               }"
               @click="seekToLine(line)"
             >
-              <span class="lyric-time">{{ formatTime(line.timeSec) }}</span>
+              <span class="lyric-time tabular">{{ formatTime(line.timeSec) }}</span>
               <span class="lyric-text">
                 <template
                   v-if="appStore.settings.preferWordLyrics && line.words && line.words.length && idx === activeLineIndex"
@@ -418,35 +444,42 @@ watch(
       <!-- 底部播放控制条 -->
       <footer class="np-footer">
         <div class="np-progress-row">
-          <span class="np-time">{{ formatTime(player.state.positionSec) }}</span>
+          <span class="np-time tabular">{{ formatTime(player.state.positionSec) }}</span>
           <MoodProgressBar
             :track="current"
             :position-sec="player.state.positionSec"
             :duration-sec="player.state.durationSec"
-            on-dark-surface
+            :on-dark-surface="appStore.effectiveDark"
             @seek="handleSeek"
           />
-          <span class="np-time">{{ formatTime(player.state.durationSec) }}</span>
+          <span class="np-time tabular">{{ formatTime(player.state.durationSec) }}</span>
         </div>
 
         <div class="np-controls">
-          <button type="button" class="np-icon-btn" :title="modeLabel" @click="cycleMode">
+          <button type="button" class="np-icon-btn" :title="modeLabel" :aria-label="modeLabel" @click="cycleMode">
             <Icons :name="modeIcon" :size="19" />
           </button>
-          <button type="button" class="np-icon-btn" title="上一首" @click="handlePrev">
+          <button type="button" class="np-icon-btn" title="上一首" aria-label="上一首" @click="handlePrev">
             <Icons name="prev" :size="22" />
           </button>
-          <button type="button" class="np-play-btn" :title="player.state.playing ? '暂停' : '播放'" @click="handleToggle">
+          <button
+            type="button"
+            class="np-play-btn"
+            :title="player.state.playing ? '暂停' : '播放'"
+            :aria-label="player.state.playing ? '暂停' : '播放'"
+            @click="handleToggle"
+          >
             <Icons v-if="player.state.loading" name="loader" :size="24" class="spin" />
             <Icons v-else :name="player.state.playing ? 'pause' : 'play'" :size="24" />
           </button>
-          <button type="button" class="np-icon-btn" title="下一首" @click="handleNext">
+          <button type="button" class="np-icon-btn" title="下一首" aria-label="下一首" @click="handleNext">
             <Icons name="next" :size="22" />
           </button>
           <button
             type="button"
             class="np-icon-btn"
             title="播放队列"
+            aria-label="播放队列"
             @click="appStore.queueOpen = !appStore.queueOpen"
           >
             <Icons name="queue" :size="20" />
@@ -462,51 +495,94 @@ watch(
   position: fixed;
   inset: 0;
   z-index: 95;
-  background: #101215;
-  color: #f4f6f8;
+  background:
+    radial-gradient(640px 480px at 22% 28%, color-mix(in srgb, var(--ambient-c1) 46%, transparent), transparent 68%),
+    radial-gradient(560px 420px at 80% 72%, color-mix(in srgb, var(--ambient-c2) 32%, transparent), transparent 66%),
+    var(--glass-surface-stage);
+  backdrop-filter: blur(var(--blur-panel)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--blur-panel)) saturate(var(--glass-saturate));
+  color: var(--color-fg);
   display: flex;
   flex-direction: column;
   overflow: hidden;
-}
-
-.np-atmosphere {
-  position: absolute;
-  inset: 0;
-  background:
-    radial-gradient(circle at 22% 35%, rgba(var(--accent-rgb), 0.28), transparent 55%),
-    radial-gradient(circle at 80% 75%, rgba(var(--accent-rgb), 0.16), transparent 52%),
-    linear-gradient(180deg, rgba(20, 23, 28, 0.92), rgba(11, 13, 16, 0.98));
-  pointer-events: none;
-}
-
-.np-header,
-.np-main,
-.np-footer {
-  position: relative;
-  z-index: 1;
+  padding: 18px 34px 24px;
 }
 
 .np-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 16px 28px;
+  gap: 10px;
+  min-height: 44px;
+  flex-shrink: 0;
+  -webkit-app-region: drag;
 }
 
-.np-header-center,
+.np-header-left,
 .np-header-right {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+}
+
+.np-header-left {
+  min-width: 0;
+}
+
+.np-header-right {
+  flex-shrink: 0;
+}
+
+.np-drag-spacer {
+  flex: 1 1 16px;
+  min-width: 16px;
+  align-self: stretch;
+  -webkit-app-region: drag;
+}
+
+.np-header-left,
+.np-header-right,
+.window-controls-slot,
+.np-header button,
+.np-header input {
+  -webkit-app-region: no-drag;
+}
+
+.window-controls-slot {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 4px;
+  padding-left: 8px;
+  border-left: 1px solid var(--glass-edge);
+  flex-shrink: 0;
+}
+
+.stage-tag {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: var(--color-secondary-soft);
+  border: 1px solid var(--glass-edge-strong);
+  color: var(--color-fg);
 }
 
 .np-source-badge {
   font-size: 12px;
+  font-weight: 600;
   padding: 3px 10px;
   border-radius: var(--radius-pill);
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  background: rgba(255, 255, 255, 0.06);
-  color: rgba(255, 255, 255, 0.88);
+  border: 1px solid var(--glass-edge-strong);
+  background: var(--glass-surface-card);
+  color: var(--color-fg-muted);
+}
+
+.np-source-badge.is-accent {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .np-icon-btn {
@@ -516,36 +592,47 @@ watch(
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: rgba(255, 255, 255, 0.84);
-  transition: background-color 0.15s ease, color 0.15s ease;
+  color: var(--color-fg-muted);
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
 
 .np-icon-btn:hover {
-  background: rgba(255, 255, 255, 0.12);
-  color: #ffffff;
+  background: var(--glass-surface-row-hover);
+  color: var(--color-fg);
 }
 
 .np-chip-btn {
-  padding: 5px 11px;
+  height: 32px;
+  padding: 0 12px;
   border-radius: var(--radius-pill);
   font-size: 12px;
-  color: rgba(255, 255, 255, 0.78);
-  background: rgba(255, 255, 255, 0.08);
+  font-weight: 600;
+  color: var(--color-fg-muted);
+  background: var(--glass-surface-card);
+  border: 1px solid var(--glass-edge);
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+}
+
+.np-chip-btn:hover {
+  background: var(--glass-surface-card-strong);
+  color: var(--color-fg);
 }
 
 .np-chip-btn.active {
   background: var(--accent);
+  border-color: transparent;
   color: var(--accent-contrast);
-  font-weight: 600;
 }
 
 .np-main {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(280px, 0.95fr) minmax(320px, 1.25fr);
-  gap: 36px;
-  padding: 12px 56px 16px;
+  grid-template-columns: minmax(260px, 380px) minmax(0, 1fr);
+  gap: 44px;
+  max-width: 1220px;
+  width: 100%;
+  margin: 0 auto;
   align-items: center;
 }
 
@@ -554,35 +641,45 @@ watch(
   flex-direction: column;
   align-items: center;
   text-align: center;
-  gap: 20px;
+  gap: 18px;
+}
+
+.np-track-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  width: 100%;
 }
 
 .np-cover-wrap {
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
-  border-radius: 20px;
+  box-shadow: var(--glass-inset-top), 0 24px 64px rgba(0, 0, 0, 0.52);
+  border-radius: 22px;
+  overflow: hidden;
+  border: 1px solid var(--glass-edge-strong);
 }
 
 .np-meta {
-  max-width: 400px;
+  max-width: 380px;
 }
 
 .np-title {
   margin: 0;
-  font-size: 24px;
-  font-weight: 700;
+  font-size: 22px;
+  font-weight: 800;
   line-height: 1.3;
 }
 
 .np-artist {
   margin: 6px 0 0;
-  font-size: 14.5px;
-  color: rgba(255, 255, 255, 0.72);
+  font-size: 14px;
+  color: var(--color-fg-muted);
 }
 
 .np-error {
   margin: 8px 0 0;
   font-size: 12.5px;
-  color: #ff8e8e;
+  color: var(--color-destructive);
 }
 
 .np-actions {
@@ -596,29 +693,41 @@ watch(
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 7px 14px;
+  height: 32px;
+  padding: 0 13px;
   border-radius: var(--radius-pill);
-  background: rgba(255, 255, 255, 0.1);
-  color: rgba(255, 255, 255, 0.9);
-  font-size: 13px;
-  transition: background-color 0.15s ease;
+  background: var(--glass-surface-card);
+  border: 1px solid var(--glass-edge);
+  color: var(--color-fg);
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
 }
 
 .np-action-pill:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.18);
+  background: var(--glass-surface-card-strong);
+  border-color: var(--glass-edge-strong);
 }
 
 .np-action-pill.liked {
-  background: rgba(230, 73, 111, 0.25);
-  color: #ff8aa8;
+  background: rgba(244, 63, 94, 0.22);
+  border-color: rgba(244, 63, 94, 0.45);
+  color: #FB7185;
+}
+
+.np-action-pill.is-restricted {
+  background: var(--color-destructive-soft);
+  border-color: rgba(239, 68, 68, 0.35);
+  color: var(--color-destructive);
 }
 
 .np-lyrics-col {
-  height: 100%;
+  height: 62vh;
   min-height: 0;
   overflow-y: auto;
   padding: 28px 16px;
-  mask-image: linear-gradient(to bottom, transparent 0%, black 12%, black 88%, transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0%, #000 12%, #000 88%, transparent 100%);
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 12%, #000 88%, transparent 100%);
 }
 
 .lyrics-empty {
@@ -628,15 +737,15 @@ watch(
   align-items: center;
   justify-content: center;
   gap: 12px;
-  color: rgba(255, 255, 255, 0.56);
+  color: var(--color-fg-muted);
   font-size: 15px;
 }
 
 .lyrics-list {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 36% 0;
+  gap: 10px;
+  padding: 28% 0;
 }
 
 .lyric-line {
@@ -644,49 +753,61 @@ watch(
   align-items: baseline;
   gap: 14px;
   text-align: left;
-  padding: 6px 12px;
+  padding: 10px 14px;
   border-radius: var(--radius-md);
-  color: rgba(255, 255, 255, 0.42);
-  transition: color 0.2s ease, transform 0.2s ease, background-color 0.16s ease;
+  color: var(--color-fg-muted);
+  transition:
+    color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard);
 }
 
 .lyric-line:hover {
-  background: rgba(255, 255, 255, 0.06);
-  color: rgba(255, 255, 255, 0.78);
+  background: var(--glass-surface-row-hover);
+  color: var(--color-fg);
+  transform: translateX(3px);
 }
 
 .lyric-line.passed {
-  color: rgba(255, 255, 255, 0.55);
+  opacity: 0.62;
 }
 
 .lyric-line.active {
-  color: #ffffff;
-  font-weight: 700;
-  transform: scale(1.02);
-  transform-origin: left center;
+  color: var(--color-fg);
+  font-weight: 800;
+  background: var(--glass-surface-row-active);
+  border: 1px solid var(--glass-edge-strong);
+  box-shadow: var(--glass-inset-soft);
 }
 
 .lyric-time {
   font-size: 11.5px;
-  font-variant-numeric: tabular-nums;
-  color: rgba(255, 255, 255, 0.34);
-  width: 42px;
+  color: var(--color-fg-subtle);
+  width: 44px;
   flex-shrink: 0;
 }
 
 .fs-sm .lyric-text {
-  font-size: 17px;
-  line-height: 1.55;
-}
-
-.fs-md .lyric-text {
-  font-size: 22px;
+  font-size: 18px;
   line-height: 1.5;
 }
 
-.fs-lg .lyric-text {
-  font-size: 27px;
+.fs-md .lyric-text {
+  font-size: 24px;
   line-height: 1.45;
+}
+
+.fs-md .lyric-line.active .lyric-text {
+  font-size: 28px;
+}
+
+.fs-lg .lyric-text {
+  font-size: 28px;
+  line-height: 1.45;
+}
+
+.fs-lg .lyric-line.active .lyric-text {
+  font-size: 32px;
 }
 
 .lyric-word {
@@ -695,19 +816,33 @@ watch(
     90deg,
     var(--accent) 0%,
     var(--accent) var(--word-fill, 0%),
-    rgba(255, 255, 255, 0.48) var(--word-fill, 0%),
-    rgba(255, 255, 255, 0.48) 100%
+    var(--color-fg-muted) var(--word-fill, 0%),
+    var(--color-fg-muted) 100%
   );
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .lyric-word {
+    background: none !important;
+    color: var(--accent) !important;
+  }
+}
+
+.np-overlay.is-reduced-motion .lyric-word {
+  background: none !important;
+  color: var(--accent) !important;
+}
+
 .np-footer {
-  padding: 12px 56px 24px;
+  max-width: 720px;
+  width: 100%;
+  margin: 10px auto 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 .np-progress-row {
@@ -718,8 +853,7 @@ watch(
 
 .np-time {
   font-size: 12px;
-  color: rgba(255, 255, 255, 0.65);
-  font-variant-numeric: tabular-nums;
+  color: var(--color-fg-muted);
   min-width: 44px;
   text-align: center;
 }
@@ -732,36 +866,115 @@ watch(
 }
 
 .np-play-btn {
-  width: 52px;
-  height: 52px;
+  width: 50px;
+  height: 50px;
   border-radius: 50%;
   background: var(--accent);
   color: var(--accent-contrast);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 8px 24px rgba(var(--accent-rgb), 0.42);
+  box-shadow: var(--glass-inset-soft), 0 8px 24px rgba(var(--accent-rgb), 0.42);
+  transition: transform var(--dur-fast) var(--ease-standard), filter var(--dur-fast) var(--ease-standard);
 }
 
-.overlay-up-enter-active,
+.np-play-btn:hover {
+  filter: brightness(1.07);
+  transform: scale(1.05);
+}
+
+.overlay-up-enter-active {
+  transition:
+    opacity var(--dur-medium) var(--ease-emphasized-decel),
+    transform var(--dur-medium) var(--ease-emphasized-decel);
+}
+
 .overlay-up-leave-active {
-  transition: opacity 0.22s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  transition:
+    opacity var(--dur-exit) var(--ease-emphasized-accel),
+    transform var(--dur-exit) var(--ease-emphasized-accel);
 }
 
 .overlay-up-enter-from,
 .overlay-up-leave-to {
   opacity: 0;
-  transform: translateY(28px);
+  transform: translateY(18px) scale(0.985);
 }
 
-@media (max-width: 860px) {
+@media (max-width: 900px) {
+  .np-overlay {
+    padding: 12px 18px 16px;
+  }
+  .stage-tag {
+    display: none;
+  }
   .np-main {
     grid-template-columns: 1fr;
-    padding: 8px 20px;
-    gap: 16px;
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 12px;
+    align-items: stretch;
+    padding-top: 8px;
   }
-  .np-footer {
-    padding: 10px 20px 18px;
+  .np-left {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    text-align: left;
+    gap: 10px 14px;
+    padding: 10px 14px;
+    border-radius: var(--radius-md);
+    background: var(--glass-surface-card);
+    border: 1px solid var(--glass-edge);
+  }
+  .np-track-head {
+    flex-direction: row;
+    align-items: center;
+    gap: 12px;
+    flex: 1 1 240px;
+    min-width: 0;
+    width: auto;
+  }
+  .np-cover-wrap {
+    flex-shrink: 0;
+    border-radius: 12px;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+  }
+  .np-cover-wrap :deep(.cover-box) {
+    width: 60px !important;
+    height: 60px !important;
+    border-radius: 12px !important;
+  }
+  .np-meta {
+    flex: 1;
+    min-width: 0;
+    max-width: none;
+  }
+  .np-title {
+    font-size: 16px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .np-artist {
+    margin-top: 3px;
+    font-size: 12.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .np-actions {
+    justify-content: flex-start;
+    gap: 6px;
+  }
+  .np-action-pill {
+    height: 30px;
+    padding: 0 10px;
+    font-size: 12px;
+  }
+  .np-lyrics-col {
+    height: 100%;
+    padding: 14px 10px;
   }
 }
 </style>

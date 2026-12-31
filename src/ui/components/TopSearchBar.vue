@@ -1,4 +1,10 @@
 <script setup lang="ts">
+/**
+ * 顶部自绘标题栏 & 聚合搜索下拉面板：
+ * - 无边框窗口拖动区（data-tauri-drag-region），按钮与输入框不可拖动
+ * - 右上角挂载 Codex 的 WindowControls.vue（网页预览非 Tauri 下自动隐藏、界面照常）
+ * - 七平台 + YouTube 聚合下拉搜索（无单独搜索页）、历史记录、分页加载、喜马拉雅禁下载标记
+ */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   PLATFORMS,
@@ -28,6 +34,7 @@ import {
   toggleLikeTrack,
   trackKey,
   updateSettings,
+  type GlassThemeId,
 } from '../state/appStore';
 import {
   formatTime,
@@ -39,6 +46,7 @@ import {
 } from '../utils/format';
 import CoverImage from './CoverImage.vue';
 import Icons from './Icons.vue';
+import WindowControls from './WindowControls.vue';
 
 interface RemotePlaylistItem {
   id: string;
@@ -67,8 +75,10 @@ let requestToken = 0;
 let lastSearchedKeyword = '';
 
 const tauriEnv = computed(() => isTauriRuntime());
-
 const isCurrentXimalaya = computed(() => isXimalayaPlatform(selectedPlatform.value));
+const activeDownloadCount = computed(
+  () => appStore.downloads.filter((d) => d.status === 'downloading').length,
+);
 
 async function executeSearch(resetPage = true): Promise<void> {
   const q = keyword.value.trim();
@@ -203,10 +213,26 @@ function openXimalayaAlbumFromTrack(track: Track): void {
   });
 }
 
-function toggleColorModeQuick(): void {
-  const next = appStore.effectiveDark ? 'light' : 'dark';
-  updateSettings('colorMode', next);
-  showToast(next === 'dark' ? '已切换至深色主题' : '已切换至浅色主题', 'info', 2000);
+function openLyricsStageQuick(): void {
+  if (!player.state.current) {
+    showToast('当前暂无正在播放的歌曲', 'info', 2000);
+    return;
+  }
+  appStore.nowPlayingFocusLyrics = true;
+  appStore.nowPlayingOpen = true;
+}
+
+function cycleGlassThemeQuick(): void {
+  const order: GlassThemeId[] = ['midnight', 'oled', 'light'];
+  const labels: Record<GlassThemeId, string> = {
+    midnight: '午夜 OLED',
+    oled: '极夜纯黑',
+    light: '晨曦浅色',
+  };
+  const idx = order.indexOf(appStore.settings.glassTheme);
+  const next = order[(idx + 1) % order.length];
+  updateSettings('glassTheme', next);
+  showToast(`已切换至「${labels[next]}」主题`, 'info', 1800);
 }
 
 function onDocumentClick(e: MouseEvent): void {
@@ -223,7 +249,6 @@ function onKeyDown(e: KeyboardEvent): void {
   }
 }
 
-// 关键词被改动后，旧结果不能继续冒充新关键词的搜索结果
 watch(keyword, (next, prev) => {
   if (next.trim() === prev.trim() || next.trim() === lastSearchedKeyword) return;
   requestToken++;
@@ -255,7 +280,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <header class="topbar">
+  <header class="topbar" data-tauri-drag-region>
     <div class="topbar-left">
       <button
         type="button"
@@ -279,17 +304,21 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
-    <!-- 顶栏搜索框 + 下拉结果面板（无独立搜索页，按 BRIEF 定稿） -->
-    <div ref="wrapperRef" class="search-anchor">
+    <!-- 顶栏搜索框 + 毛玻璃下拉结果面板（无独立搜索页） -->
+    <div ref="wrapperRef" class="search-anchor" role="search">
       <form class="search-pill" :class="{ open: dropdownOpen }" @submit.prevent="handleSubmit">
-        <Icons name="search" :size="16" class="search-leading" />
+        <Icons name="search" :size="15" class="search-leading" />
+        <label for="globalSearchInput" class="sr-only">搜索全平台歌曲、歌手、歌单或喜马拉雅专辑</label>
         <input
+          id="globalSearchInput"
           :ref="(el) => setSearchInputEl(el as HTMLInputElement | null)"
           v-model="keyword"
           type="text"
           class="search-input"
-          placeholder="搜索歌曲、歌手、歌单或喜马拉雅专辑（Ctrl + K）"
+          placeholder="聚合搜索七大平台 + YouTube 曲库、歌手或播客..."
           autocomplete="off"
+          :aria-expanded="dropdownOpen"
+          aria-controls="searchDropdown"
           @focus="dropdownOpen = true"
         />
         <span class="search-platform-tag" :style="{ color: getPlatformColor(selectedPlatform) }">
@@ -305,11 +334,18 @@ onBeforeUnmount(() => {
         >
           <Icons name="x" :size="14" />
         </button>
+        <span v-else class="search-shortcut-hint tabular" aria-hidden="true">/</span>
         <button type="submit" class="btn btn-primary btn-sm search-submit">搜索</button>
       </form>
 
       <Transition name="dropdown">
-        <div v-if="dropdownOpen" class="search-dropdown">
+        <div
+          v-if="dropdownOpen"
+          id="searchDropdown"
+          class="search-dropdown"
+          role="region"
+          aria-label="聚合搜索下拉结果"
+        >
           <!-- 平台切换栏 -->
           <div class="dropdown-section platform-strip">
             <button
@@ -318,17 +354,18 @@ onBeforeUnmount(() => {
               type="button"
               class="chip"
               :class="{ active: selectedPlatform === p.id }"
+              :aria-pressed="selectedPlatform === p.id"
               @click="selectPlatform(p.id)"
             >
               <span
                 class="platform-dot"
-                :style="{ background: selectedPlatform === p.id ? 'currentColor' : getPlatformColor(p.id) }"
+                :style="{ background: getPlatformColor(p.id) }"
               />
               <span>{{ p.label }}</span>
             </button>
           </div>
 
-          <!-- 类型切换与状态栏 -->
+          <!-- 类型切换与喜马拉雅策略说明 -->
           <div class="dropdown-toolbar">
             <div class="segmented">
               <button
@@ -348,12 +385,13 @@ onBeforeUnmount(() => {
                 {{ isCurrentXimalaya ? '喜马拉雅专辑' : '歌单' }}
               </button>
             </div>
-            <span v-if="isCurrentXimalaya" class="badge badge-warning">
-              喜马拉雅支持断点续播与字幕，禁止下载与音频缓存
+            <span v-if="isCurrentXimalaya" class="badge badge-danger">
+              <Icons name="lock" :size="12" />
+              喜马拉雅支持断点续播与字幕，禁止下载
             </span>
           </div>
 
-          <!-- 搜索历史（关键词为空时展示） -->
+          <!-- 搜索历史（关键词为空时） -->
           <div v-if="!keyword.trim()" class="dropdown-body">
             <div class="history-header">
               <span class="history-title">搜索历史</span>
@@ -375,6 +413,7 @@ onBeforeUnmount(() => {
                   type="button"
                   class="history-chip-del"
                   title="删除记录"
+                  aria-label="删除记录"
                   @click.stop="removeSearchHistoryItem(item)"
                 >
                   <Icons name="x" :size="12" />
@@ -418,24 +457,31 @@ onBeforeUnmount(() => {
                     type="button"
                     class="search-track-cover-btn"
                     title="播放"
+                    aria-label="播放"
                     @click="playFromSearch(idx)"
                   >
-                    <CoverImage :src="track.cover" :alt="track.title" :size="44" :radius="8" />
+                    <CoverImage :src="track.cover" :alt="track.title" :size="40" :radius="8" />
                   </button>
                   <div class="search-track-main" @click="playFromSearch(idx)">
-                    <div class="search-track-title ellipsis">{{ track.title }}</div>
+                    <div class="search-track-title-line">
+                      <span class="search-track-title ellipsis">{{ track.title }}</span>
+                      <span v-if="isXimalayaPlatform(track.platform)" class="badge badge-danger restrict-mini">
+                        禁下载
+                      </span>
+                    </div>
                     <div class="search-track-sub ellipsis">
                       <span>{{ track.artist || '未知歌手' }}</span>
                       <template v-if="track.album"> · {{ track.album }}</template>
                     </div>
                   </div>
-                  <span class="search-track-dur">{{ formatTime(track.durationSec) }}</span>
+                  <span class="search-track-dur tabular">{{ formatTime(track.durationSec) }}</span>
                   <div class="search-track-ops">
                     <button
                       v-if="isXimalayaPlatform(track.platform) && track.raw?.albumId"
                       type="button"
                       class="btn-icon"
                       title="打开所属专辑"
+                      aria-label="打开所属专辑"
                       @click="openXimalayaAlbumFromTrack(track)"
                     >
                       <Icons name="playlist" :size="15" />
@@ -445,6 +491,7 @@ onBeforeUnmount(() => {
                       class="btn-icon"
                       :class="{ active: isTrackLiked(track) }"
                       :title="isTrackLiked(track) ? '取消喜欢' : '喜欢'"
+                      :aria-label="isTrackLiked(track) ? '取消喜欢' : '喜欢'"
                       @click="toggleLikeTrack(track)"
                     >
                       <Icons :name="isTrackLiked(track) ? 'heart-filled' : 'heart'" :size="15" />
@@ -453,6 +500,7 @@ onBeforeUnmount(() => {
                       type="button"
                       class="btn-icon"
                       title="添加到歌单"
+                      aria-label="添加到歌单"
                       @click="appStore.addToPlaylistTracks = [track]"
                     >
                       <Icons name="playlist-add" :size="15" />
@@ -461,18 +509,30 @@ onBeforeUnmount(() => {
                       type="button"
                       class="btn-icon"
                       title="加入播放队列"
+                      aria-label="加入播放队列"
                       @click="enqueueTrack(track)"
                     >
                       <Icons name="queue" :size="15" />
                     </button>
                     <button
+                      v-if="!isXimalayaPlatform(track.platform)"
                       type="button"
                       class="btn-icon"
-                      v-if="!isXimalayaPlatform(track.platform)"
-                      title="下载"
+                      title="下载到本地"
+                      aria-label="下载到本地"
                       @click="startDownloadTrack(track)"
                     >
                       <Icons name="download" :size="15" />
+                    </button>
+                    <button
+                      v-else
+                      type="button"
+                      class="btn-icon is-restricted"
+                      disabled
+                      title="喜马拉雅源因版权限制禁止下载"
+                      aria-label="喜马拉雅源因版权限制禁止下载"
+                    >
+                      <Icons name="ban" :size="15" />
                     </button>
                   </div>
                 </div>
@@ -504,7 +564,7 @@ onBeforeUnmount(() => {
                   class="search-pl-card"
                   @click="openRemotePlaylist(item)"
                 >
-                  <CoverImage :src="item.cover" :alt="item.title" :size="52" :radius="10" />
+                  <CoverImage :src="item.cover" :alt="item.title" :size="50" :radius="10" />
                   <div class="search-pl-info">
                     <div class="search-pl-title ellipsis">{{ item.title }}</div>
                     <div class="search-pl-meta">
@@ -524,76 +584,154 @@ onBeforeUnmount(() => {
       </Transition>
     </div>
 
-    <div class="topbar-right">
+    <!-- 可拖动空白区（无边框桌面端窗口拖动） -->
+    <div class="topbar-drag-spacer" data-tauri-drag-region />
+
+    <!-- 右侧快捷胶囊 + 窗口控制区 -->
+    <div class="topbar-actions">
+      <button
+        type="button"
+        class="pill-btn"
+        :class="{ 'pill-live': appStore.together.connected }"
+        title="前往一起听房间"
+        @click="navigate({ name: 'together' })"
+      >
+        <span
+          class="live-dot"
+          :class="{ active: appStore.together.connected }"
+          aria-hidden="true"
+        />
+        <span class="pill-label">
+          {{
+            appStore.together.connected
+              ? `一起听 · ${appStore.together.members.length || 1}人`
+              : '一起听'
+          }}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        class="pill-btn"
+        title="前往下载管理"
+        @click="navigate({ name: 'library', tab: 'downloads' })"
+      >
+        <Icons name="download" :size="14" />
+        <span class="pill-label">下载</span>
+        <span v-if="activeDownloadCount > 0" class="pill-badge tabular">
+          {{ activeDownloadCount }}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        class="pill-btn pill-primary"
+        title="打开沉浸式逐字歌词舞台 (L)"
+        @click="openLyricsStageQuick"
+      >
+        <Icons name="lyrics" :size="14" />
+        <span class="pill-label">逐字歌词</span>
+      </button>
+
       <span
         v-if="!tauriEnv"
         class="badge badge-warning env-badge"
-        title="当前处于浏览器网页预览模式，下载与部分原生网络/Cookie能力可能受限，桌面端 Tauri 环境可完整运行"
+        title="当前处于浏览器网页预览模式，下载与部分原生网络/Cookie 能力可能受限，桌面端 Tauri 环境可完整运行"
       >
         网页预览
       </span>
+
       <button
         type="button"
         class="btn-icon"
-        :title="appStore.effectiveDark ? '切换到浅色模式' : '切换到深色模式'"
-        @click="toggleColorModeQuick"
+        title="切换毛玻璃主题（午夜 / 极夜 / 晨曦）"
+        aria-label="切换毛玻璃主题"
+        @click="cycleGlassThemeQuick"
       >
-        <Icons name="palette" :size="18" />
+        <Icons name="palette" :size="17" />
       </button>
+
+      <!-- Codex 无边框窗口控制组件挂载位（仅 Tauri 桌面端显示，网页预览自动隐藏） -->
+      <div v-if="tauriEnv" class="window-controls-slot">
+        <WindowControls />
+      </div>
     </div>
   </header>
 </template>
 
 <style scoped>
 .topbar {
-  height: var(--topbar-height);
+  height: var(--topbar-h);
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 0 24px;
-  border-bottom: 1px solid var(--border);
-  background: var(--glass-bg);
-  backdrop-filter: blur(14px);
-  z-index: 60;
+  gap: 12px;
+  padding: 0 18px 0 20px;
+  border-bottom: 1px solid var(--glass-edge);
+  background: var(--glass-surface-chrome);
+  backdrop-filter: blur(var(--blur-chrome)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--blur-chrome)) saturate(var(--glass-saturate));
+  box-shadow: var(--glass-inset-soft), 0 4px 18px rgba(3, 4, 16, 0.14);
+  position: relative;
+  z-index: 40;
   flex-shrink: 0;
+  -webkit-app-region: drag;
 }
 
 .topbar-left,
-.topbar-right {
+.search-anchor,
+.search-dropdown,
+.topbar-actions,
+.window-controls-slot,
+.topbar button,
+.topbar input {
+  -webkit-app-region: no-drag;
+}
+
+.topbar-left {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex-shrink: 0;
 }
 
+.topbar-drag-spacer {
+  flex: 1 1 16px;
+  min-width: 12px;
+  height: 100%;
+  -webkit-app-region: drag;
+}
+
 .search-anchor {
-  position: relative;
-  flex: 1;
-  max-width: 640px;
+  flex: 0 1 540px;
+  min-width: 210px;
+  width: 100%;
 }
 
 .search-pill {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 40px;
-  padding: 0 6px 0 14px;
+  height: 38px;
+  padding: 0 5px 0 13px;
   border-radius: var(--radius-pill);
-  background: var(--surface-low);
-  border: 1px solid var(--border);
-  transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+  background: var(--glass-surface-control);
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--glass-inset-soft);
+  transition:
+    border-color var(--dur-fast) var(--ease-standard),
+    box-shadow var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard);
 }
 
 .search-pill.open,
 .search-pill:focus-within {
-  background: var(--bg-elevated);
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  background: var(--glass-surface-card-strong);
+  border-color: var(--color-secondary);
+  box-shadow: var(--glass-inset-soft), 0 0 0 3px var(--color-secondary-soft);
 }
 
 .search-leading {
-  color: var(--text-muted);
+  color: var(--color-fg-muted);
   flex-shrink: 0;
 }
 
@@ -603,20 +741,32 @@ onBeforeUnmount(() => {
   border: none;
   outline: none;
   background: transparent;
-  font-size: 13.5px;
-  color: var(--text);
+  font-size: 13px;
+  color: var(--color-fg);
 }
 
 .search-input::placeholder {
-  color: var(--text-muted);
+  color: var(--color-fg-muted);
 }
 
 .search-platform-tag {
-  font-size: 11.5px;
-  font-weight: 600;
+  font-size: 11px;
+  font-weight: 700;
   padding: 2px 8px;
   border-radius: var(--radius-pill);
-  background: var(--surface-mid);
+  background: var(--glass-surface-card);
+  border: 1px solid var(--glass-edge);
+  flex-shrink: 0;
+}
+
+.search-shortcut-hint {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--glass-edge);
+  color: var(--color-fg-muted);
+  background: var(--glass-surface-card);
+  pointer-events: none;
   flex-shrink: 0;
 }
 
@@ -627,43 +777,57 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--text-muted);
+  color: var(--color-fg-muted);
+  flex-shrink: 0;
 }
 
 .search-clear:hover {
-  background: var(--surface-high);
-  color: var(--text);
+  background: var(--glass-surface-row-hover);
+  color: var(--color-fg);
 }
 
 .search-submit {
+  height: 28px;
   border-radius: var(--radius-pill);
-  padding: 5px 14px;
+  padding: 0 13px;
 }
 
+/* Frosted Overlay Search Dropdown (blur 24px) */
 .search-dropdown {
+  --dropdown-w: min(640px, calc(100% - 32px));
   position: absolute;
-  top: calc(100% + 8px);
-  left: 0;
-  right: 0;
-  max-height: min(74vh, 620px);
+  top: calc(var(--topbar-h) - 2px);
+  left: min(104px, calc(100% - var(--dropdown-w) - 16px));
+  width: var(--dropdown-w);
+  max-height: min(540px, calc(100vh - var(--topbar-h) - var(--dock-h) - 28px));
   display: flex;
   flex-direction: column;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-lg);
+  background: var(--glass-surface-overlay);
+  backdrop-filter: blur(var(--blur-overlay)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--blur-overlay)) saturate(var(--glass-saturate));
+  border: 1px solid var(--glass-edge-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-dropdown);
   overflow: hidden;
   z-index: 90;
+  transform-origin: top left;
 }
 
 .platform-strip {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   padding: 12px 14px 10px;
-  overflow-x: auto;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--glass-edge);
+  background: var(--glass-surface-chrome);
   flex-shrink: 0;
+}
+
+.platform-strip .chip {
+  height: 27px;
+  padding: 0 10px;
+  font-size: 12px;
 }
 
 .platform-dot {
@@ -678,8 +842,8 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--border);
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--glass-edge);
   flex-wrap: wrap;
   flex-shrink: 0;
 }
@@ -687,29 +851,32 @@ onBeforeUnmount(() => {
 .segmented {
   display: inline-flex;
   padding: 3px;
-  border-radius: var(--radius-md);
-  background: var(--surface-low);
+  border-radius: var(--radius-sm);
+  background: var(--glass-surface-control);
+  border: 1px solid var(--glass-edge);
+  gap: 2px;
 }
 
 .seg-btn {
   padding: 4px 12px;
-  border-radius: 8px;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--text-secondary);
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-fg-muted);
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
 
 .seg-btn.active {
-  background: var(--bg-elevated);
-  color: var(--text);
-  box-shadow: var(--shadow-sm);
+  background: var(--glass-surface-card-strong);
+  color: var(--color-fg);
+  box-shadow: var(--glass-inset-soft);
 }
 
 .dropdown-body {
   flex: 1;
   min-height: 120px;
   overflow-y: auto;
-  padding: 12px 14px 16px;
+  padding: 10px 12px 14px;
 }
 
 .history-header {
@@ -720,29 +887,30 @@ onBeforeUnmount(() => {
 }
 
 .history-title {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
-  color: var(--text-secondary);
+  color: var(--color-fg-muted);
 }
 
 .history-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 7px;
 }
 
 .history-chip {
   display: inline-flex;
   align-items: center;
-  background: var(--surface-low);
+  background: var(--glass-surface-control);
+  border: 1px solid var(--glass-edge);
   border-radius: var(--radius-pill);
   overflow: hidden;
 }
 
 .history-chip-text {
-  padding: 5px 8px 5px 12px;
-  font-size: 12.5px;
-  color: var(--text);
+  padding: 4px 8px 4px 12px;
+  font-size: 12px;
+  color: var(--color-fg);
 }
 
 .history-chip-text:hover {
@@ -750,14 +918,14 @@ onBeforeUnmount(() => {
 }
 
 .history-chip-del {
-  padding: 5px 8px 5px 2px;
-  color: var(--text-muted);
+  padding: 4px 8px 4px 2px;
+  color: var(--color-fg-subtle);
   display: inline-flex;
   align-items: center;
 }
 
 .history-chip-del:hover {
-  color: var(--danger);
+  color: var(--color-destructive);
 }
 
 .dropdown-status {
@@ -765,8 +933,8 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   gap: 10px;
-  padding: 36px 16px;
-  color: var(--text-secondary);
+  padding: 34px 16px;
+  color: var(--color-fg-muted);
 }
 
 .dropdown-error {
@@ -774,9 +942,10 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 12px;
   padding: 14px;
-  border-radius: var(--radius-md);
-  background: var(--danger-soft);
-  color: var(--danger);
+  border-radius: var(--radius-sm);
+  background: var(--color-destructive-soft);
+  border: 1px solid rgba(239, 68, 68, 0.32);
+  color: var(--color-destructive);
 }
 
 .dropdown-error-text {
@@ -787,78 +956,100 @@ onBeforeUnmount(() => {
 .dropdown-error-text p {
   margin: 2px 0 0;
   font-size: 12.5px;
-  color: var(--text);
+  color: var(--color-fg);
 }
 
 .dropdown-empty {
-  padding: 32px 16px;
+  padding: 30px 16px;
   text-align: center;
   font-size: 13px;
-  color: var(--text-muted);
+  color: var(--color-fg-muted);
 }
 
 .dropdown-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
 }
 
 .search-track-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 10px;
   padding: 7px 8px;
-  border-radius: var(--radius-md);
-  transition: background-color 0.14s ease;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  transition:
+    background-color var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-standard);
 }
 
 .search-track-row:hover {
-  background: var(--surface-low);
+  background: var(--glass-surface-row-hover);
+  border-color: var(--glass-edge);
+  transform: translateX(2px);
 }
 
 .search-track-row.playing {
-  background: var(--accent-soft);
+  background: var(--glass-surface-row-active);
+  border-color: var(--glass-edge-strong);
+  box-shadow: var(--glass-inset-soft);
 }
 
 .search-track-cover-btn {
-  flex-shrink: 0;
+  display: inline-flex;
   border-radius: 8px;
 }
 
 .search-track-main {
-  flex: 1;
   min-width: 0;
   cursor: pointer;
 }
 
+.search-track-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .search-track-title {
-  font-size: 13.5px;
-  font-weight: 500;
-  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-fg);
 }
 
 .search-track-row.playing .search-track-title {
   color: var(--accent);
-  font-weight: 600;
+}
+
+.restrict-mini {
+  padding: 0 5px;
+  font-size: 10px;
 }
 
 .search-track-sub {
   font-size: 12px;
-  color: var(--text-secondary);
+  color: var(--color-fg-muted);
+  margin-top: 1px;
 }
 
 .search-track-dur {
   font-size: 12px;
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-  flex-shrink: 0;
+  color: var(--color-fg-subtle);
 }
 
 .search-track-ops {
   display: flex;
   align-items: center;
   gap: 2px;
-  flex-shrink: 0;
+}
+
+.search-track-ops .btn-icon {
+  width: 30px;
+  height: 30px;
 }
 
 .load-more-row {
@@ -869,8 +1060,8 @@ onBeforeUnmount(() => {
 
 .playlist-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 8px;
 }
 
 .search-pl-card {
@@ -878,14 +1069,16 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 10px;
   padding: 8px;
-  border-radius: var(--radius-md);
-  background: var(--surface-low);
+  border-radius: var(--radius-sm);
+  background: var(--glass-surface-card);
+  border: 1px solid var(--glass-edge);
   text-align: left;
-  transition: background-color 0.14s ease;
+  transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
 }
 
 .search-pl-card:hover {
-  background: var(--surface-high);
+  background: var(--glass-surface-row-hover);
+  border-color: var(--glass-edge-strong);
 }
 
 .search-pl-info {
@@ -894,29 +1087,134 @@ onBeforeUnmount(() => {
 }
 
 .search-pl-title {
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 600;
-  color: var(--text);
+  color: var(--color-fg);
 }
 
 .search-pl-meta {
-  font-size: 12px;
-  color: var(--text-secondary);
-  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--color-fg-muted);
+  margin-top: 2px;
 }
 
-.env-badge {
-  cursor: help;
+/* Topbar Right Actions & Window Controls */
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
 }
 
-.dropdown-enter-active,
+.pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  background: var(--glass-surface-card);
+  border: 1px solid var(--glass-edge);
+  box-shadow: var(--glass-inset-soft);
+  color: var(--color-fg);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background-color var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-standard),
+    filter var(--dur-fast) var(--ease-standard);
+}
+
+.pill-btn:hover {
+  background: var(--glass-surface-card-strong);
+  border-color: var(--glass-edge-strong);
+  transform: translateY(-1px);
+}
+
+.pill-btn:active {
+  transform: scale(0.96);
+}
+
+.pill-btn.pill-live {
+  border-color: color-mix(in srgb, var(--accent) 46%, transparent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--glass-surface-card));
+}
+
+.pill-btn.pill-primary {
+  background: var(--color-secondary);
+  border-color: color-mix(in srgb, #FFFFFF 22%, var(--color-secondary));
+  color: #F8FAFC;
+}
+
+.pill-btn.pill-primary:hover {
+  filter: brightness(1.09);
+}
+
+.live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-fg-subtle);
+  flex-shrink: 0;
+}
+
+.live-dot.active {
+  background: var(--accent);
+}
+
+.pill-badge {
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-secondary);
+  color: #F8FAFC;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.window-controls-slot {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 4px;
+  padding-left: 8px;
+  border-left: 1px solid var(--glass-edge);
+  flex-shrink: 0;
+}
+
+/* Dropdown Transition */
+.dropdown-enter-active {
+  transition:
+    opacity var(--dur-medium) var(--ease-emphasized-decel),
+    transform var(--dur-medium) var(--ease-emphasized-decel);
+}
+
 .dropdown-leave-active {
-  transition: opacity 0.16s ease, transform 0.16s ease;
+  transition:
+    opacity var(--dur-exit) var(--ease-emphasized-accel),
+    transform var(--dur-exit) var(--ease-emphasized-accel);
 }
 
 .dropdown-enter-from,
 .dropdown-leave-to {
   opacity: 0;
-  transform: translateY(-6px);
+  transform: translateY(-6px) scale(0.97);
+}
+
+@media (max-width: 1080px) {
+  .pill-label,
+  .env-badge {
+    display: none;
+  }
+  .pill-btn {
+    padding: 0 10px;
+  }
+}
+
+@media (max-width: 820px) {
+  .search-platform-tag,
+  .search-shortcut-hint {
+    display: none;
+  }
 }
 </style>

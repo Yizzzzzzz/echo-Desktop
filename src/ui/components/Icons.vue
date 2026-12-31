@@ -12,19 +12,19 @@ defineProps<{
     viewBox="0 0 24 24"
     fill="none"
     stroke="currentColor"
-    stroke-width="1.9"
+    stroke-width="1.8"
     stroke-linecap="round"
     stroke-linejoin="round"
     aria-hidden="true"
   >
     <template v-if="name === 'home'">
       <path d="M3 10.5L12 3l9 7.5" />
-      <path d="M5.5 9.5V20a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V9.5" />
+      <path d="M5.5 9.5V19a1.5 1.5 0 0 0 1.5 1.5h10a1.5 1.5 0 0 0 1.5-1.5V9.5" />
     </template>
     <template v-else-if="name === 'library'">
-      <path d="M9 18V5l12-2v13" />
-      <circle cx="6" cy="18" r="3" />
-      <circle cx="18" cy="16" r="3" />
+      <path d="M9 18V6l11-2v12" />
+      <circle cx="6.5" cy="18" r="2.5" />
+      <circle cx="17.5" cy="16" r="2.5" />
     </template>
     <template v-else-if="name === 'search'">
       <circle cx="11" cy="11" r="7" />
@@ -76,6 +76,14 @@ defineProps<{
       <path d="M12 3v12m0 0l-4-4m4 4l4-4" />
       <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
     </template>
+    <template v-else-if="name === 'ban'">
+      <circle cx="12" cy="12" r="9" />
+      <path d="M5.6 5.6l12.8 12.8" />
+    </template>
+    <template v-else-if="name === 'lock'">
+      <rect x="5" y="11" width="14" height="10" rx="2" />
+      <path d="M8 11V7a4 4 0 1 1 8 0v4" />
+    </template>
     <template v-else-if="name === 'volume'">
       <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
       <path d="M15.5 8.5a5 5 0 0 1 0 7" />
@@ -90,8 +98,8 @@ defineProps<{
       <path d="M17 14l4 3-4 3v-6z" fill="currentColor" stroke="none" />
     </template>
     <template v-else-if="name === 'lyrics'">
-      <rect x="3" y="4" width="18" height="16" rx="3" />
-      <path d="M7 9h10M7 13h7M7 17h4" />
+      <path d="M4 7h16M4 12h10M4 17h13" />
+      <path d="M18 11v7a2 2 0 1 1-2-2h2" />
     </template>
     <template v-else-if="name === 'repeat'">
       <path d="M17 2l4 4-4 4" />
@@ -118,17 +126,18 @@ defineProps<{
       <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
     </template>
     <template v-else-if="name === 'stats'">
-      <path d="M5 20V11M12 20V4M19 20v-7" />
+      <path d="M6 19v-6" />
+      <path d="M12 19V5" />
+      <path d="M18 19v-9" />
     </template>
     <template v-else-if="name === 'together'">
-      <path d="M16 11a4 4 0 1 0-8 0" />
-      <circle cx="8" cy="7" r="3" />
-      <circle cx="16.5" cy="8.5" r="2.5" />
-      <path d="M3 20a5 5 0 0 1 10 0" />
-      <path d="M14 20a4 4 0 0 1 7 0" />
+      <path d="M16 20v-1.5a3.5 3.5 0 0 0-3.5-3.5h-5A3.5 3.5 0 0 0 4 18.5V20" />
+      <circle cx="10" cy="8.5" r="3.2" />
+      <path d="M20 20v-1.5a3 3 0 0 0-2.2-2.9" />
+      <path d="M15.8 5.6a3 3 0 0 1 0 5.8" />
     </template>
     <template v-else-if="name === 'sidebar'">
-      <rect x="3" y="4" width="18" height="16" rx="2.5" />
+      <rect x="3" y="4" width="18" height="16" rx="3" />
       <path d="M9 4v16" />
     </template>
     <template v-else-if="name === 'user'">

@@ -115,7 +115,18 @@ async fn download_file(app: tauri::AppHandle, url: String, headers: Fields, name
 }
 
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.show();
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
+    }));
+
+    builder
         .manage(Relay {streams: Streams::default(),port: OnceCell::new()})
         .invoke_handler(tauri::generate_handler![network::http_request,download_file,open_stream,release_stream])
         .run(tauri::generate_context!())

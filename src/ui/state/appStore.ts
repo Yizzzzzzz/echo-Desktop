@@ -22,9 +22,12 @@ import {
   type Track,
 } from '../../core';
 import { extractCoverAccent, type ExtractedAccent } from '../utils/coverColor';
-import { isXimalayaPlatform, toChineseError } from '../utils/format';
+import { getQrLoginPlatforms, isXimalayaPlatform, toChineseError } from '../utils/format';
+
+export type GlassThemeId = 'midnight' | 'oled' | 'light';
 
 export type ThemePresetId =
+  | 'echoDefault'
   | 'qqGreen'
   | 'neteaseRed'
   | 'kugouBlue'
@@ -35,6 +38,34 @@ export type ThemePresetId =
 export type ColorModePref = 'system' | 'light' | 'dark';
 export type AudioQualityPref = 'standard' | 'high' | 'very-high' | 'lossless';
 
+export interface GlassThemeMeta {
+  id: GlassThemeId;
+  name: string;
+  desc: string;
+  swatches: [string, string, string];
+}
+
+export const GLASS_THEMES: GlassThemeMeta[] = [
+  {
+    id: 'midnight',
+    name: '午夜 OLED（推荐）',
+    desc: '深靛蓝午夜底色与毛玻璃光晕，长时间聆听舒适聚焦',
+    swatches: ['#0D0E21', '#4F46E5', '#22C55E'],
+  },
+  {
+    id: 'oled',
+    name: '极夜纯黑',
+    desc: '纯黑 OLED 低光节能，极致深邃对比度',
+    swatches: ['#000000', '#5B53F0', '#22C55E'],
+  },
+  {
+    id: 'light',
+    name: '晨曦浅色',
+    desc: '高透光雾面浅色玻璃，明亮清晰阅读体验',
+    swatches: ['#EAEEF8', '#4338CA', '#15803D'],
+  },
+];
+
 export interface ThemePresetMeta {
   id: ThemePresetId;
   name: string;
@@ -43,6 +74,7 @@ export interface ThemePresetMeta {
 }
 
 export const THEME_PRESETS: ThemePresetMeta[] = [
+  { id: 'echoDefault', name: 'Echo 翡翠（默认）', lightSwatch: '#15803D', darkSwatch: '#22C55E' },
   { id: 'qqGreen', name: 'QQ绿', lightSwatch: '#146B41', darkSwatch: '#31C27C' },
   { id: 'neteaseRed', name: '网易云红', lightSwatch: '#AE1B18', darkSwatch: '#FF6B63' },
   { id: 'kugouBlue', name: '酷狗蓝', lightSwatch: '#0760B0', darkSwatch: '#5CB8FF' },
@@ -120,15 +152,18 @@ export interface TogetherMember {
 }
 
 interface PersistedSettings {
+  glassTheme: GlassThemeId;
   colorMode: ColorModePref;
   themePreset: ThemePresetId;
   coverAccentEnabled: boolean;
   moodProgressEnabled: boolean;
   preferWordLyrics: boolean;
+  reducedMotion: boolean;
   audioQuality: AudioQualityPref;
   ximalayaResumeEnabled: boolean;
   sidebarCollapsed: boolean;
   playlistsExpanded: boolean;
+  sidebarPlaylistTab: 'created' | 'collected';
   togetherServer: string;
   togetherNickname: string;
 }
@@ -146,18 +181,37 @@ const KEYS = {
 };
 
 const DEFAULT_SETTINGS: PersistedSettings = {
-  colorMode: 'system',
-  themePreset: 'qqGreen',
+  glassTheme: 'midnight',
+  colorMode: 'dark',
+  themePreset: 'echoDefault',
   coverAccentEnabled: true,
   moodProgressEnabled: true,
   preferWordLyrics: true,
+  reducedMotion: false,
   audioQuality: 'high',
   ximalayaResumeEnabled: true,
   sidebarCollapsed: false,
   playlistsExpanded: true,
+  sidebarPlaylistTab: 'created',
   togetherServer: '',
   togetherNickname: '',
 };
+
+function loadInitialSettings(): PersistedSettings {
+  const saved = loadJSON<Partial<PersistedSettings>>(KEYS.settings, {});
+  const merged: PersistedSettings = {
+    ...DEFAULT_SETTINGS,
+    ...saved,
+  };
+  // Migrate older persisted settings seamlessly to default Midnight glass theme
+  if (!saved.glassTheme) {
+    merged.glassTheme = saved.colorMode === 'light' ? 'light' : 'midnight';
+  }
+  if (!saved.themePreset) {
+    merged.themePreset = 'echoDefault';
+  }
+  return merged;
+}
 
 let toastSeq = 1;
 let togetherLogSeq = 1;
@@ -186,17 +240,15 @@ export const appStore = reactive({
   nowPlayingFocusLyrics: false,
   queueOpen: false,
   qrModalPlatform: null as PlatformId | null,
+  qrModalForceRescan: false,
   addToPlaylistTracks: null as Track[] | null,
   createPlaylistModalOpen: false,
 
   // 持久化设置
-  settings: {
-    ...DEFAULT_SETTINGS,
-    ...loadJSON<Partial<PersistedSettings>>(KEYS.settings, {}),
-  } as PersistedSettings,
+  settings: loadInitialSettings(),
 
-  // 当前封面取色结果（仅作强调色）
-  effectiveDark: false,
+  // 当前封面取色结果（仅作强调色与柔和氛围光晕）
+  effectiveDark: true,
   extractedAccent: null as ExtractedAccent | null,
 
   // 本地资料库
@@ -265,6 +317,12 @@ export function navigate(target: RouteTarget): void {
   appStore.historyIndex = appStore.history.length - 1;
 }
 
+export function replaceCurrentRoute(target: RouteTarget): void {
+  const cur = currentRoute();
+  if (JSON.stringify(cur) === JSON.stringify(target)) return;
+  appStore.history[appStore.historyIndex] = target;
+}
+
 export function goBack(): void {
   if (canGoBack()) appStore.historyIndex -= 1;
 }
@@ -294,36 +352,57 @@ function persistSettings(): void {
   saveJSON(KEYS.settings, appStore.settings);
 }
 
-function computeDarkMode(): boolean {
-  if (appStore.settings.colorMode === 'dark') return true;
-  if (appStore.settings.colorMode === 'light') return false;
-  if (typeof window !== 'undefined' && window.matchMedia) {
-    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+function resolveEffectiveGlassTheme(): GlassThemeId {
+  if (appStore.settings.colorMode === 'system') {
+    if (typeof window !== 'undefined' && window.matchMedia) {
+      const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+      if (!prefersDark) return 'light';
+      return appStore.settings.glassTheme === 'oled' ? 'oled' : 'midnight';
+    }
+    return 'midnight';
   }
-  return false;
+  return appStore.settings.glassTheme;
+}
+
+function computeDarkMode(): boolean {
+  return resolveEffectiveGlassTheme() !== 'light';
 }
 
 export function applyThemeToDocument(): void {
   if (typeof document === 'undefined') return;
-  const dark = computeDarkMode();
+  const theme = resolveEffectiveGlassTheme();
+  const dark = theme !== 'light';
   appStore.effectiveDark = dark;
   const root = document.documentElement;
+  root.setAttribute('data-theme', theme);
   root.setAttribute('data-color-mode', dark ? 'dark' : 'light');
-  root.setAttribute('data-theme', appStore.settings.themePreset);
+  root.setAttribute('data-accent-preset', appStore.settings.themePreset || 'echoDefault');
 
-  // 封面取色仅作强调色，不改动页面底色和容器背景
+  if (appStore.settings.reducedMotion) {
+    root.setAttribute('data-reduced-motion', 'true');
+  } else {
+    root.removeAttribute('data-reduced-motion');
+  }
+
+  // 封面取色仅作强调色与柔和环境光晕，不破坏毛玻璃基底可读性
   if (appStore.settings.coverAccentEnabled && appStore.extractedAccent) {
     root.style.setProperty('--accent', appStore.extractedAccent.hex);
+    root.style.setProperty('--color-accent', appStore.extractedAccent.hex);
     root.style.setProperty('--accent-rgb', appStore.extractedAccent.rgb);
     root.style.setProperty('--accent-contrast', appStore.extractedAccent.contrast);
+    root.style.setProperty('--color-on-accent', appStore.extractedAccent.contrast);
     root.style.setProperty('--accent-soft', `rgba(${appStore.extractedAccent.rgb}, ${dark ? 0.19 : 0.13})`);
     root.style.setProperty('--accent-soft-hover', `rgba(${appStore.extractedAccent.rgb}, ${dark ? 0.28 : 0.21})`);
+    root.style.setProperty('--ambient-c2', appStore.extractedAccent.hex);
   } else {
     root.style.removeProperty('--accent');
+    root.style.removeProperty('--color-accent');
     root.style.removeProperty('--accent-rgb');
     root.style.removeProperty('--accent-contrast');
+    root.style.removeProperty('--color-on-accent');
     root.style.removeProperty('--accent-soft');
     root.style.removeProperty('--accent-soft-hover');
+    root.style.removeProperty('--ambient-c2');
   }
 }
 
@@ -335,7 +414,6 @@ export async function refreshCoverAccentForCurrentTrack(): Promise<void> {
     return;
   }
   const accent = await extractCoverAccent(cover, computeDarkMode());
-  // 防止异步竞态覆盖新曲目
   if (player.state.current?.cover === cover) {
     appStore.extractedAccent = accent;
     applyThemeToDocument();
@@ -344,14 +422,31 @@ export async function refreshCoverAccentForCurrentTrack(): Promise<void> {
 
 export function updateSettings<K extends keyof PersistedSettings>(key: K, value: PersistedSettings[K]): void {
   appStore.settings[key] = value;
+  if (key === 'glassTheme') {
+    appStore.settings.colorMode = value === 'light' ? 'light' : 'dark';
+  } else if (key === 'colorMode') {
+    if (value === 'light') {
+      appStore.settings.glassTheme = 'light';
+    } else if (value === 'dark' && appStore.settings.glassTheme === 'light') {
+      appStore.settings.glassTheme = 'midnight';
+    }
+  }
   persistSettings();
-  if (key === 'colorMode' || key === 'themePreset' || key === 'coverAccentEnabled') {
+  if (
+    key === 'glassTheme' ||
+    key === 'colorMode' ||
+    key === 'themePreset' ||
+    key === 'coverAccentEnabled' ||
+    key === 'reducedMotion'
+  ) {
     applyThemeToDocument();
-    void refreshCoverAccentForCurrentTrack();
+    if (key !== 'reducedMotion') {
+      void refreshCoverAccentForCurrentTrack();
+    }
   }
 }
 
-/* ==================== 账号管理 ==================== */
+/* ==================== 账号管理与扫码登录 ==================== */
 
 export function refreshAccounts(): void {
   try {
@@ -359,6 +454,20 @@ export function refreshAccounts(): void {
   } catch (err) {
     showToast(`读取账号状态失败：${toChineseError(err)}`, 'error');
   }
+}
+
+export function openAccountQrModal(
+  preferredPlatform?: PlatformId,
+  opts?: { forceRescan?: boolean },
+): void {
+  appStore.qrModalForceRescan = Boolean(opts?.forceRescan);
+  if (preferredPlatform) {
+    appStore.qrModalPlatform = preferredPlatform;
+    return;
+  }
+  const platforms = getQrLoginPlatforms();
+  const firstUnlogged = platforms.find((p) => !appStore.accounts[p.id]?.cookie);
+  appStore.qrModalPlatform = firstUnlogged?.id ?? platforms[0]?.id ?? 'qq';
 }
 
 export function savePlatformAccount(account: AccountState): void {
@@ -643,7 +752,6 @@ export async function playTrackList(tracks: Track[], startIndex = 0): Promise<vo
   const safeIdx = Math.max(0, Math.min(startIndex, tracks.length - 1));
   const target = tracks[safeIdx];
 
-  // 检查喜马拉雅断点续播
   if (appStore.settings.ximalayaResumeEnabled && isXimalayaPlatform(target.platform)) {
     const saved = appStore.ximalayaResumes[trackKey(target)];
     if (saved && saved.positionSec > 5 && (!saved.durationSec || saved.positionSec < saved.durationSec - 5)) {
@@ -679,28 +787,30 @@ export async function startDownloadTrack(track: Track): Promise<void> {
     return;
   }
   const id = `${trackKey(track)}_${Date.now()}`;
-  const rec: DownloadRecord = {
+  const rec = reactive<DownloadRecord>({
     id,
     track: { ...track },
     status: 'downloading',
     updatedAt: Date.now(),
-  };
+  });
   appStore.downloads.unshift(rec);
   saveJSON(KEYS.downloads, appStore.downloads.slice(0, 200));
   showToast(`正在下载「${track.title}」…`, 'info');
 
   try {
     const savedPath = await downloadTrack(track);
-    rec.status = 'done';
-    rec.savedPath = savedPath;
-    rec.updatedAt = Date.now();
+    const target = appStore.downloads.find((d) => d.id === id) ?? rec;
+    target.status = 'done';
+    target.savedPath = savedPath;
+    target.updatedAt = Date.now();
     saveJSON(KEYS.downloads, appStore.downloads.slice(0, 200));
     showToast(savedPath ? `下载完成：${savedPath}` : `「${track.title}」下载完成`, 'success');
   } catch (err) {
     const msg = toChineseError(err, '下载失败');
-    rec.status = 'error';
-    rec.error = msg;
-    rec.updatedAt = Date.now();
+    const target = appStore.downloads.find((d) => d.id === id) ?? rec;
+    target.status = 'error';
+    target.error = msg;
+    target.updatedAt = Date.now();
     saveJSON(KEYS.downloads, appStore.downloads.slice(0, 200));
     showToast(`下载失败（${track.title}）：${msg}`, 'error');
   }
@@ -756,13 +866,9 @@ export function connectTogetherRoom(opts: {
   name: string;
   role: 'host' | 'listener';
 }): void {
-  // core 契约：room 为空 = 创建房间（房主）；room 非空 = 加入该房间；
-  // room 也可以是 echo://listen-together/join?... 邀请链接，由 core 解析
-  // roomId/baseUrl/secret，UI 不得改写（尤其不能大写化 secret）。
   const rawRoom = opts.room.trim();
   const isInvite = /^echo(?:-debug)?:\/\/listen-together\//i.test(rawRoom);
   const room = isInvite ? rawRoom : rawRoom.toUpperCase();
-  // server 留空时 core 使用内置默认一起听服务器；旧版占位 example.com 视为留空
   let server = opts.server.trim();
   if (/example\.com/i.test(server)) server = '';
   const name = opts.name.trim() || 'Echo听友';
@@ -802,7 +908,6 @@ export function connectTogetherRoom(opts: {
   );
 
   try {
-    // 连接成功与否只以 core 回调的 state 事件为准，不做定时假成功
     togetherConn = joinTogether({
       server,
       room,
@@ -844,9 +949,7 @@ export function disconnectTogetherRoom(silent = false): void {
 }
 
 export function broadcastTogetherState(_action: 'play' | 'pause' | 'seek' | 'sync'): void {
-  // 同步由 core 内部完成：joinTogether 把 hooks 挂到 player.room，
-  // 播放/暂停/seek/切歌/模式变化时 player 自动 publish。
-  // UI 不得再通过原始 send() 向服务器发送自创的 play/pause/seek 事件。
+  // 同步由 core 内部完成：joinTogether 把 hooks 挂到 player.room
 }
 
 function handleTogetherEvent(event: any): void {
@@ -874,8 +977,6 @@ function handleTogetherEvent(event: any): void {
     return;
   }
 
-  // core 事件：入房成功与后续状态同步都是 { type: 'state', state, roomId, role?, joinSecret? }
-  // 播放状态本身由 core 直接 applyRoom 到 player，UI 只镜像房间元信息。
   const state = event.state ?? event.result?.applied?.state;
   if (state && typeof state === 'object') {
     const firstConnect = !appStore.together.connected;
@@ -923,7 +1024,6 @@ export function initAppStore(): void {
   refreshAccounts();
   refreshSources();
 
-  // 上次会话未完成的下载不会自动续传，标记为中断而不是永远「下载中」
   if (appStore.downloads.some((d) => d.status === 'downloading')) {
     for (const d of appStore.downloads) {
       if (d.status === 'downloading') {
@@ -935,7 +1035,6 @@ export function initAppStore(): void {
     saveJSON(KEYS.downloads, appStore.downloads.slice(0, 200));
   }
 
-  // 系统浅色/深色变化响应
   if (typeof window !== 'undefined' && window.matchMedia) {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     mq.addEventListener?.('change', () => {
@@ -946,12 +1045,9 @@ export function initAppStore(): void {
     });
   }
 
-  // 监听曲目切换：封面取色、统计落盘、最近播放
   watch(
     () => player.state.current,
     (nextTrack, prevTrack) => {
-      // 核心 player 已在开始播放时 recordPlay 并累计收听秒数，
-      // UI 这里只落本地详细事件（节律/歌手），不得再 recordPlay 造成双计。
       if (prevTrack && lastTrackedPosition >= 3) {
         const sec = Math.round(lastTrackedPosition);
         appStore.playEvents.unshift({
@@ -980,7 +1076,6 @@ export function initAppStore(): void {
     { immediate: true },
   );
 
-  // 监听播放进度：断点续播 & 时长累计
   let lastResumeSavedAt = 0;
   watch(
     () => player.state.positionSec,
@@ -988,7 +1083,6 @@ export function initAppStore(): void {
       const cur = player.state.current;
       if (!cur) return;
 
-      // 触发喜马拉雅待续播跳转
       if (pendingResumeSeek && pendingResumeSeek.trackKey === trackKey(cur) && player.state.durationSec > 10) {
         const seekTarget = pendingResumeSeek.sec;
         pendingResumeSeek = null;
@@ -1003,7 +1097,6 @@ export function initAppStore(): void {
         lastTrackedPosition = pos;
       }
 
-      // 喜马拉雅每 4 秒记录一次续播进度
       if (appStore.settings.ximalayaResumeEnabled && isXimalayaPlatform(cur.platform)) {
         const now = Date.now();
         if (now - lastResumeSavedAt > 4000 && pos > 3) {
@@ -1026,7 +1119,6 @@ export function initAppStore(): void {
     },
   );
 
-  // 监听播放器错误，确保中文真实提示不沉默
   watch(
     () => player.state.error,
     (errMsg) => {

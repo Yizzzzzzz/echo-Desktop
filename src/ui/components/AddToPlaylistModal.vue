@@ -4,6 +4,7 @@ import {
   addTracksToPlaylist,
   appStore,
   createLocalPlaylist,
+  navigate,
 } from '../state/appStore';
 import Icons from './Icons.vue';
 
@@ -39,7 +40,9 @@ function handleCreateAndAdd(): void {
     addTracksToPlaylist(res.playlist.id, appStore.addToPlaylistTracks);
     closeAddModal();
   } else {
+    const newId = res.playlist.id;
     closeCreateModal();
+    navigate({ name: 'playlist', playlistId: newId });
   }
 }
 </script>
@@ -51,12 +54,12 @@ function handleCreateAndAdd(): void {
     class="modal-backdrop"
     @click.self="closeAddModal"
   >
-    <div class="modal-panel">
+    <div class="modal-panel" role="dialog" aria-modal="true" aria-label="添加到歌单">
       <div class="modal-header">
         <h3 class="modal-title">
           添加到歌单（{{ appStore.addToPlaylistTracks.length }} 首）
         </h3>
-        <button type="button" class="btn-icon" @click="closeAddModal">
+        <button type="button" class="btn-icon" aria-label="关闭" @click="closeAddModal">
           <Icons name="x" :size="18" />
         </button>
       </div>
@@ -84,9 +87,9 @@ function handleCreateAndAdd(): void {
             class="pl-pick-row"
             @click="handleAddTo(pl.id)"
           >
-            <Icons name="playlist" :size="18" />
+            <Icons name="playlist" :size="17" />
             <span class="ellipsis pl-pick-name">{{ pl.name }}</span>
-            <span class="badge">{{ pl.tracks.length }} 首</span>
+            <span class="badge tabular">{{ pl.tracks.length }} 首</span>
           </button>
           <div v-if="!appStore.localPlaylists.length" class="pl-pick-empty">
             暂无本地歌单，请在上方输入名称新建。
@@ -102,16 +105,17 @@ function handleCreateAndAdd(): void {
     class="modal-backdrop"
     @click.self="closeCreateModal"
   >
-    <div class="modal-panel">
+    <div class="modal-panel" role="dialog" aria-modal="true" aria-label="新建本地歌单">
       <div class="modal-header">
-        <h3 class="modal-title">新建本地歌单</h3>
-        <button type="button" class="btn-icon" @click="closeCreateModal">
+        <h3 class="modal-title">新建自建歌单</h3>
+        <button type="button" class="btn-icon" aria-label="关闭" @click="closeCreateModal">
           <Icons name="x" :size="18" />
         </button>
       </div>
       <div class="modal-body">
-        <label class="field-label">歌单名称</label>
+        <label for="newPlaylistNameInput" class="field-label">歌单名称</label>
         <input
+          id="newPlaylistNameInput"
           v-model="newName"
           type="text"
           class="input"
@@ -138,13 +142,13 @@ function handleCreateAndAdd(): void {
 .field-label {
   font-size: 13px;
   font-weight: 600;
-  color: var(--text-secondary);
+  color: var(--color-fg-muted);
 }
 
 .field-error {
   margin: 0;
   font-size: 12.5px;
-  color: var(--danger);
+  color: var(--color-destructive);
 }
 
 .pl-pick-list {
@@ -160,26 +164,28 @@ function handleCreateAndAdd(): void {
   align-items: center;
   gap: 10px;
   padding: 10px 12px;
-  border-radius: var(--radius-md);
-  background: var(--surface-low);
+  border-radius: var(--radius-sm);
+  background: var(--glass-surface-control);
+  border: 1px solid var(--glass-edge);
   text-align: left;
-  transition: background-color 0.14s ease;
+  transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
 }
 
 .pl-pick-row:hover {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--glass-surface-row-active);
+  border-color: var(--glass-edge-strong);
+  color: var(--color-fg);
 }
 
 .pl-pick-name {
   flex: 1;
-  font-weight: 500;
+  font-weight: 600;
 }
 
 .pl-pick-empty {
   padding: 20px;
   text-align: center;
-  color: var(--text-muted);
+  color: var(--color-fg-muted);
   font-size: 13px;
 }
 </style>

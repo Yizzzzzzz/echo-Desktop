@@ -1,8 +1,4 @@
 <script setup lang="ts">
-/**
- * 定位当前播放圆形按钮（对照 iOS PlayingSongLocator.swift）
- * 当正在播放的歌曲位于当前列表时悬浮在右下角，点击平滑滚动并高亮对应曲目行。
- */
 import Icons from './Icons.vue';
 
 defineProps<{
@@ -34,7 +30,7 @@ const emit = defineEmits<{
 .locate-fab {
   position: fixed;
   right: 28px;
-  bottom: calc(var(--playerbar-height) + 22px);
+  bottom: calc(var(--dock-h) + 22px);
   z-index: 40;
   width: 46px;
   height: 46px;
@@ -42,11 +38,16 @@ const emit = defineEmits<{
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--bg-elevated);
+  background: var(--glass-surface-overlay);
+  backdrop-filter: blur(var(--blur-overlay)) saturate(var(--glass-saturate));
+  -webkit-backdrop-filter: blur(var(--blur-overlay)) saturate(var(--glass-saturate));
   color: var(--accent);
-  border: 1px solid var(--border-strong);
-  box-shadow: var(--shadow-md);
-  transition: transform 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+  border: 1px solid var(--glass-edge-strong);
+  box-shadow: var(--shadow-dropdown);
+  transition:
+    transform var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard);
 }
 
 .locate-fab:hover {
@@ -57,12 +58,12 @@ const emit = defineEmits<{
 }
 
 .locate-fab:active {
-  transform: scale(0.96);
+  transform: scale(0.95);
 }
 
 .fade-scale-enter-active,
 .fade-scale-leave-active {
-  transition: opacity 0.18s ease, transform 0.18s ease;
+  transition: opacity var(--dur-fast) var(--ease-standard), transform var(--dur-fast) var(--ease-standard);
 }
 
 .fade-scale-enter-from,

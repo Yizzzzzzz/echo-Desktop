@@ -5,6 +5,7 @@ import { applyProbes, directories, musicInfo } from '../src/core/sources'
 import { parseLyrics } from '../src/core/lyrics'
 import { xmAudio, xmSign } from '../src/core/ximalaya'
 import { xmStatus, hash33 } from '../src/core/login'
+import { avatarUrl, musicProfile, xmProfile } from '../src/core/accountProfile'
 import { weapi } from '../src/core/signing'
 import { GdLimit, gdMatches, preview, prompt, race, ranked, type Lane, type Priority } from '../src/core/race'
 import { resumable } from '../src/core/player'
@@ -440,15 +441,30 @@ test('room join, member secret, authenticated socket, sequence, stale state and 
   } finally { globalThis.WebSocket = previous }
 })
 
+test('mobile profile aliases prefer user fields, normalize URLs and skip absent or unsafe data', () => {
+  assert.deepEqual(musicProfile({ nick_name: ' 甲 ', pic: '//a/{size}/kg.jpg' }), { nickname: '甲', avatar: 'https://a/400/kg.jpg' })
+  assert.deepEqual(musicProfile({ nick: '外层', info: { nick: '乙', avatar: { url: 'http://a/qq' } } }),
+    { nickname: '乙', avatar: 'https://a/qq' })
+  assert.deepEqual(musicProfile({ logo: '//a/logo', userInfo: { nickName: '丙', figureurl_qq_2: '//a/head' } }),
+    { nickname: '丙', avatar: 'https://a/head' })
+  assert.equal(musicProfile({ nickname: ' NuLl ', album: { name: '歌单' } }).nickname, undefined)
+  assert.equal(musicProfile({ headUrl: 'javascript:bad', avatar: {} }).avatar, undefined)
+  assert.equal(avatarUrl('https://user:pass@example.org/a'), undefined)
+  assert.equal(xmProfile({ avatar: 'null', smallPic: '//a/xm' }).avatar, 'https://a/xm')
+})
+
 test('all five login sessions follow provider polling and credential exchange', async () => {
   const { startQrLogin, loadJSON } = await import('../src/core/index')
   const replies: Array<{ path: string, body: unknown, cookies?: string[], headers?: Record<string, string> }> = []
+  type LoginRequest = { url: string, headers: Record<string, string>, body?: string }
+  const requests: LoginRequest[] = []
   const previousDevice = loadJSON<unknown>('kg.device', null)
   const host = globalThis as unknown as Record<string, unknown>
   const previousWindow = host.window
   host.window = globalThis
   host.__TAURI_INTERNALS__ = {
-    invoke: async (cmd: string, { request }: { request: { url: string } }) => {
+    invoke: async (cmd: string, { request }: { request: LoginRequest }) => {
+      requests.push(request)
       assert.equal(cmd, 'http_request')
       const step = replies.shift()!
       assert.ok(new URL(request.url).pathname.startsWith(step.path))
@@ -464,38 +480,70 @@ test('all five login sessions follow provider polling and credential exchange', 
       assert.equal((await b.poll()).status, status)
     }
     assert.equal((await b.poll()).status, 'expired')
+    const biliSuccess = async (nav: unknown) => {
+      replies.push({ path: bili + 'generate', body: { code: 0, data: { url: 'https://example.org/scan', qrcode_key: 'abc' } } },
+        { path: bili + 'poll', body: { code: 0, data: { code: 0 } }, cookies: ['SESSDATA=new; Path=/'] },
+        { path: '/x/web-interface/nav', body: nav, cookies: ['SESSDATA=; Max-Age=0'] })
+      const login = await startQrLogin('bilibili')
+      const result = await login.poll()
+      assert.equal(result.status, 'success')
+      assert.equal(requests.at(-1)?.headers.Cookie, 'SESSDATA=new')
+      assert.equal(result.account?.cookie, 'SESSDATA=new')
+      return result.account!
+    }
+    const account = await biliSuccess({ code: 0, data: { mid: 42, isLogin: true, uname: ' 测试 ', face: '//a/bili' } })
+    assert.equal(account.nickname, '测试')
+    assert.equal(account.avatar, 'https://a/bili')
+    saveAccount(account)
+    assert.deepEqual(getAccounts().bilibili, account)
+    removeAccount('bilibili')
+    const withoutProfile = await biliSuccess('invalid JSON')
+    assert.equal(withoutProfile.avatar, undefined)
+    assert.equal(withoutProfile.nickname, undefined)
     replies.push({ path: '/web/qrCode/gen', body: { ret: 0, qrId: 'A', img: 'AA==' } },
       { path: '/web/qrCode/check/A/', body: { ret: 32000 } },
       { path: '/web/qrCode/check/A/', body: { ret: 0 }, cookies: ['1%26_token=fake==; Path=/'] },
-      { path: '/revision/main/getCurrentUser', body: { ret: 200, data: { uid: 42, nickname: '测试' } } })
+      { path: '/revision/main/getCurrentUser', body: { ret: 200, data: { uid: 42, nickName: '测试', headImg: 'group1/x.jpg' } } })
     const x = await startQrLogin('ximalaya')
     assert.equal((await x.poll()).status, 'waiting')
-    assert.equal((await x.poll()).account?.cookie, '1&_token=fake==')
+    assert.deepEqual((await x.poll()).account, { platform: 'ximalaya', cookie: '1&_token=fake==', nickname: '测试',
+      avatar: 'https://imagev2.xmcdn.com/group1/x.jpg' })
     saveJSON('kg.device', { mid: '123', dfid: 'test' })
     replies.push({ path: '/v2/qrcode', body: { data: { qrcode: 'X' } } })
     const k = await startQrLogin('kugou')
     for (const [status, expected] of [[1, 'waiting'], [2, 'scanned'], [4, 'success']]) {
-      replies.push({ path: '/v2/get_userinfo_qrcode', body: { data: { status, userid: 12, token: 'test' } } })
+      replies.push({ path: '/v2/get_userinfo_qrcode', body: { data: { status, userid: 12, token: 'test', nick_name: '酷狗昵称' } } })
+      if (status === 4) replies.push({ path: '/v3/get_my_info', body: { data: { nickname: '旧昵称', user_pic: '//a/{size}/kg' } } })
       assert.equal((await k.poll()).status, expected)
     }
+    assert.deepEqual((await k.poll()).account, { platform: 'kugou', cookie: 'userid=12; token=test', nickname: '酷狗昵称', avatar: 'https://a/400/kg' })
+    assert.equal(requests.at(-1)?.headers['x-router'], 'usercenter.kugou.com')
     replies.push({ path: '/weapi/login/qrcode/unikey', body: { code: 200, unikey: 'A' } })
     const n = await startQrLogin('netease')
     for (const [code, expected] of [[801, 'waiting'], [802, 'scanned'], [803, 'success']]) {
       replies.push({ path: '/weapi/login/qrcode/client/login', body: { code, cookie: 'MUSIC_U=fake; Path=/' } })
-      if (code === 803) replies.push({ path: '/weapi/w/nuser/account/get', body: { code: 200 } })
+      if (code === 803) replies.push({ path: '/weapi/w/nuser/account/get', body: { code: 200, profile: { nickname: '云', avatarUrl: 'http://a/wy' } } })
       assert.equal((await n.poll()).status, expected)
     }
+    assert.equal((await n.poll()).account?.nickname, '云')
+    assert.equal((await n.poll()).account?.avatar, 'https://a/wy')
     replies.push({ path: '/ptqrshow', body: 'AA==', cookies: ['qrsig=abc'] },
       { path: '/ptqrlogin', body: "ptuiCB('66','0','','0','','')" },
       { path: '/ptqrlogin', body: "ptuiCB('67','0','','0','','')" },
       { path: '/ptqrlogin', body: "ptuiCB('0','0','https://graph.qq.com/test','0','','测试')" },
       { path: '/test', body: '', cookies: ['p_skey=fake'] },
       { path: '/oauth2.0/authorize', body: '', headers: { location: 'https://y.qq.com/?code=test' } },
-      { path: '/cgi-bin/musicu.fcg', body: { code: 0, req: { code: 0, data: { musicid: 123, musickey: 'test' } } } })
+      { path: '/cgi-bin/musicu.fcg', body: { code: 0, req: { code: 0, data: { musicid: 123, musickey: 'test' } } } },
+      { path: '/cgi-bin/musicu.fcg', body: { code: 0, req: { code: 0, data: { info: { headUrl: '//a/qq' } } } } })
     const qq = await startQrLogin('qq')
     assert.equal((await qq.poll()).status, 'waiting')
     assert.equal((await qq.poll()).status, 'scanned')
-    assert.match((await qq.poll()).account?.cookie || '', /qqmusic_key=test/)
+    const qqAccount = (await qq.poll()).account
+    assert.match(qqAccount?.cookie || '', /qqmusic_key=test/)
+    assert.equal(qqAccount?.nickname, '测试')
+    assert.equal(qqAccount?.avatar, 'https://a/qq')
+    assert.equal(JSON.parse(requests.at(-1)!.body!).req.method, 'GetLoginUserInfo')
+    assert.equal(requests.at(-1)?.headers.Cookie, qqAccount?.cookie)
     assert.equal(replies.length, 0)
   } finally {
     saveJSON('kg.device', previousDevice)

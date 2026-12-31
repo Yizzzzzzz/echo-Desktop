@@ -29,8 +29,9 @@ export function kgSignature(params: Row, salt: string, body = '', web = false) {
   return Spark.hash(salt + pairs.join('') + body + salt)
 }
 const spki = 'MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDIAG7QOELSYoIJvTFJhMpe1s/gbjDJX51HBNnEl5HXqTW6lQ7LC8jr9fWZTwusknp+sVGzwd40MwP6U5yDE27M/X1+UR4tvOGOqp94TJtQ1EPnWGWXngpeIW5GxoQGao1rmYWAu6oi1z9XkChrsUdC6DJE5E221wf/4WLFxwAtRQIDAQAB'
-function envelope(seed: string) {
-  const value = utf.encode(JSON.stringify({ aes: seed, uid: 0, token: '' }))
+function envelope(payload: Row) {
+  const value = utf.encode(JSON.stringify(payload))
+  if (value.length > 117) throw Error('酷狗请求参数过长')
   const block = new Uint8Array(128)
   block[1] = 2
   const pad = block.subarray(2, 127 - value.length)
@@ -50,12 +51,15 @@ async function gateway(d: Device, path: string, extra: Row, body?: string, diges
   const params: Row = { dfid: d.dfid, uuid: '-', mid: d.mid, appid: '1005', clientver: '20489', clienttime, ...extra }
   params.signature = kgSignature(params, body ? 'OIlwieks28dk2k092lksi2UIkp' : 'NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt', body, !body)
   const headers = {
-    'x-router': body ? 'userservice.kugou.com' : 'login-user.kugou.com', dfid: d.dfid, mid: d.mid, clienttime,
+    'x-router': digest ? 'userservice.kugou.com' : body ? 'usercenter.kugou.com' : 'login-user.kugou.com',
+    dfid: d.dfid, mid: d.mid, clienttime,
     'User-Agent': 'Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi', 'kg-rc': '1', 'kg-rec': '1', 'kg-thash': '5d816a0',
-    'kg-rf': 'B9EDA08A64250DEFFBCADDEE00F8F25F', ...(body ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {})
+    'kg-rf': 'B9EDA08A64250DEFFBCADDEE00F8F25F',
+    ...(body ? { 'Content-Type': digest ? 'application/x-www-form-urlencoded' : 'application/json' } : {})
   }
   const r = await request('https://gateway.kugou.com' + path + '?' + query(params), {
-    headers, body, binary: !!body, method: body ? 'POST' : 'GET', redirect: false, timeout: path.includes('userinfo') ? 10000 : 20000
+    headers, body, binary: !!digest, method: body ? 'POST' : 'GET', redirect: false,
+    timeout: path === '/v3/get_my_info' ? 3500 : path.includes('userinfo') ? 10000 : 20000
   })
   if (r.status !== 200) throw Error('酷狗 HTTP ' + r.status)
   if (!digest) return parse(r.body)
@@ -76,10 +80,21 @@ async function register(d: Device) {
     profile[name + 'Value'] = ''
   }
   const body = await aes(JSON.stringify(profile), digest.slice(0, 16), digest.slice(16))
-  const r = await gateway(d, '/risk/v3/r_register_dev', { part: 1, platid: 1, p: envelope(seed) }, body, digest)
+  const p = envelope({ aes: seed, uid: 0, token: '' })
+  const r = await gateway(d, '/risk/v3/r_register_dev', { part: 1, platid: 1, p }, body, digest)
   if (!r.data?.dfid || r.data.dfid === '-') throw Error('酷狗设备注册失败')
   d.dfid = r.data.dfid
   saveJSON('kg.device', d)
+}
+export async function kgUserDetail(userid: number, token: string): Promise<Row> {
+  const d = loadJSON<Device | null>('kg.device', null)
+  if (!d) return {}
+  const now = Math.floor(Date.now() / 1000)
+  const p = envelope({ token, clienttime: now }).toUpperCase()
+  const body = JSON.stringify({ visit_time: now, usertype: 1, p, userid })
+  const r = await gateway(d, '/v3/get_my_info', { plat: 1, userid, token }, body)
+  const code = Number(r.error_code ?? r.errcode ?? r.code ?? 0)
+  return [0, 200].includes(code) && Number(r.status ?? 1) === 1 ? r.data || {} : {}
 }
 export async function kgLoginApi(path: string, extra: Row): Promise<Row> {
   const d = loadJSON('kg.device', device())

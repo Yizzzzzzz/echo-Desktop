@@ -20,7 +20,7 @@ export interface Playlist { id: string, name: string, tracks: Track[] }
 export interface PlaylistResult { id: string, platform: PlatformId, title: string, cover?: string, trackCount?: number }
 export interface Probe { status: 'available' | 'unavailable' | 'timeout', elapsedMs: number, platforms: string[], message?: string }
 export interface SourceScript { id: string, name: string, text: string, origin: string, enabled: boolean, autoDisabled?: boolean, probe?: Probe }
-export interface AccountState { platform: PlatformId, cookie: string, nickname?: string }
+export interface AccountState { platform: PlatformId, cookie: string, nickname?: string, avatar?: string }
 export interface LyricLine { timeSec: number, text: string, words?: { timeSec: number, text: string }[] }
 export interface ResolvedAudio {
   url: string

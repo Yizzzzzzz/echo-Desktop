@@ -1,8 +1,9 @@
 import QRCode from 'qrcode'
 import type { Fields, Login, PlatformId, PollResult } from './types'
-import { desktop, enc, form, native, parse, query, request, type RequestOptions, type Row } from './http'
-import { windows } from './search'
-import { kgLoginApi, weapi } from './signing'
+import { desktop, enc, form, json, native, parse, query, request, type RequestOptions, type Row } from './http'
+import { avatarUrl, musicProfile, profileText, xmProfile, type Profile } from './accountProfile'
+import { biliHeaders, qqHeaders, windows } from './search'
+import { kgLoginApi, kgUserDetail, weapi } from './signing'
 import { xmGet, xmHeaders } from './ximalaya'
 
 const cookieAttrs = /^(max-age|expires|path|domain|samesite|priority|version|comment|httponly|secure|partitioned)$/i
@@ -71,9 +72,23 @@ export function parseQrBodyCookies(raw: string): Fields {
   flush()
   return committed
 }
-function success(platform: PlatformId, cookie: string, nickname?: string): PollResult {
+function success(platform: PlatformId, cookie: string, { nickname, avatar }: Profile): PollResult {
   if (!cookie) throw Error('未返回登录凭据')
-  return { status: 'success', account: { platform, cookie, nickname } }
+  return { status: 'success', account: { platform, cookie, nickname, avatar } }
+}
+// Optional lookups use the newly confirmed credentials, never the stored account
+// or Session.send (a failed lookup must not overwrite the login cookies).
+async function completeMusicProfile(data: Row, lookup: () => Promise<Row>): Promise<Profile> {
+  const profile = musicProfile(data)
+  if (!profile.nickname || !profile.avatar) {
+    const detail = await lookup().catch(() => null)
+    if (detail) {
+      const extra = musicProfile(detail)
+      profile.nickname ??= extra.nickname
+      profile.avatar ??= extra.avatar
+    }
+  }
+  return profile
 }
 export function xmStatus(ret: number, msg: string, token: boolean): PollResult['status'] {
   if (ret === 32001) return 'expired'
@@ -102,7 +117,7 @@ async function xmLogin(s: Session): Promise<Login> {
       }
       const { data } = await xmGet('https://www.ximalaya.com/revision/main/getCurrentUser', undefined, Date.now(), false, s.cookie)
       if (!(Number(data?.uid || data?.id) > 0) || data.isLogin === false || data.loggedIn === false || data.isLoginBan) throw Error('喜马拉雅登录验证失败')
-      return success('ximalaya', s.cookie, data.nickname || data.nickName || data.userName)
+      return success('ximalaya', s.cookie, xmProfile(data))
     }
   }
 }
@@ -119,7 +134,11 @@ async function biliLogin(s: Session): Promise<Login> {
       const code = +r.data.code
       if (code === 0) {
         if (!s.values.SESSDATA) throw Error('B 站未返回 SESSDATA')
-        return success('bilibili', s.cookie)
+        const nav = await json('https://api.bilibili.com/x/web-interface/nav', {
+          headers: { ...biliHeaders, Cookie: s.cookie }, redirect: false, timeout: 3500
+        }).catch(() => null)
+        const user = nav && +nav.code === 0 && nav.data?.isLogin !== false ? nav.data : undefined
+        return success('bilibili', s.cookie, { nickname: profileText(user?.uname), avatar: avatarUrl(user?.face) })
       }
       return { status: code === 86038 ? 'expired' : code === 86090 ? 'scanned' : 'waiting', message: r.data.message }
     }
@@ -138,9 +157,11 @@ async function kgLogin(): Promise<Login> {
         case 0: return { status: 'expired' }
         case 1: return { status: 'waiting' }
         case 2: return { status: 'scanned' }
-        case 4:
+        case 4: {
           if (!(r.userid > 0) || !r.token) throw Error('酷狗登录凭据不完整')
-          return success('kugou', 'userid=' + r.userid + '; token=' + r.token, r.nickname || r.nick_name)
+          const profile = await completeMusicProfile(r, () => kgUserDetail(+r.userid, r.token))
+          return success('kugou', 'userid=' + r.userid + '; token=' + r.token, profile)
+        }
         default: throw Error('酷狗扫码失败 ' + r.status)
       }
     }
@@ -181,7 +202,8 @@ async function wyLogin(s: Session): Promise<Login> {
         { noCheckToken: true, ...(csrf ? { csrf_token: csrf } : {}) }).catch(() => null)
       s.values = { ...confirmed, ...s.values }
       if (!s.values.MUSIC_U) throw Error('网易云未返回 MUSIC_U')
-      return success('netease', s.cookie, verify?.data.profile?.nickname)
+      const profile = verify?.data.profile
+      return success('netease', s.cookie, { nickname: profileText(profile?.nickname), avatar: avatarUrl(profile?.avatarUrl) })
     }
   }
 }
@@ -236,7 +258,17 @@ async function qqLogin(s: Session): Promise<Login> {
       const key = d.musickey || d.key || d.qqmusic_key || d.qm_keyst
       if (+root.code !== 0 || +root.req?.code !== 0 || !(id > 0) || !key) throw Error('QQ音乐授权失败')
       Object.assign(s.values, { qqmusic_uin: id, qqmusic_key: key, qm_keyst: key })
-      return success('qq', s.cookie, d.nickname || args[5])
+      const profile = await completeMusicProfile(d, async () => {
+        const comm = { g_tk: 5381, platform: 'yqq', ct: 24, cv: 4747474, uin: String(id), authst: key, tmeLoginType: s.values.tmeLoginType || '1' }
+        const req = { module: 'music.UserInfo.userInfoServer', method: 'GetLoginUserInfo', param: {} }
+        const info = await json('https://u.y.qq.com/cgi-bin/musicu.fcg', {
+          method: 'POST', body: JSON.stringify({ comm, req }), redirect: false, timeout: 3500,
+          headers: { ...qqHeaders, 'Content-Type': 'application/json; charset=utf-8', Cookie: s.cookie }
+        })
+        return +info.code === 0 && +info.req?.code === 0 ? info.req.data : null
+      })
+      profile.nickname ??= profileText(args[5])
+      return success('qq', s.cookie, profile)
     }
   }
 }
