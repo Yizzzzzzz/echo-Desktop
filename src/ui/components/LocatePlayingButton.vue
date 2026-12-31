@@ -32,33 +32,25 @@ const emit = defineEmits<{
   right: 28px;
   bottom: calc(var(--dock-h) + 22px);
   z-index: 40;
-  width: 46px;
-  height: 46px;
+  width: 44px;
+  height: 44px;
   border-radius: 50%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--glass-surface-overlay);
-  backdrop-filter: blur(var(--blur-overlay)) saturate(var(--glass-saturate));
-  -webkit-backdrop-filter: blur(var(--blur-overlay)) saturate(var(--glass-saturate));
+  background: var(--color-card);
   color: var(--accent);
-  border: 1px solid var(--glass-edge-strong);
+  border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-dropdown);
   transition:
-    transform var(--dur-fast) var(--ease-standard),
     background-color var(--dur-fast) var(--ease-standard),
     color var(--dur-fast) var(--ease-standard);
 }
 
 .locate-fab:hover {
-  transform: scale(1.06);
   background: var(--accent);
   color: var(--accent-contrast);
   border-color: transparent;
-}
-
-.locate-fab:active {
-  transform: scale(0.95);
 }
 
 .fade-scale-enter-active,

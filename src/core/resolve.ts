@@ -253,11 +253,13 @@ export async function resolveTrack(t: Track, quality = '320k'): Promise<Resolved
     return resolveOnce(t, quality, false, undefined, new Set(), false, gdAttempt)
   }
 }
-export async function downloadTrack(t: Track): Promise<string> {
+export async function downloadTrack(t: Track, quality = '320k'): Promise<string> {
   if (t.platform === 'ximalaya') throw Error('喜马拉雅仅支持在线播放，禁止下载')
   if (!native()) throw Error('网页预览不支持下载，请使用桌面端')
-  const a = await resolveOnce(t, '320k', false, undefined, new Set(), true)
+  const a = await resolveOnce(t, quality, false, undefined, new Set(), true)
   const guessed = a.extension || new URL(a.url).pathname.split('.').pop() || ''
   const ext = /^(mp3|flac|m4a|aac|ogg|webm|wav|opus|mp4)$/i.test(guessed) ? guessed : 'mp3'
-  return invoke<string>('download_file', { url: a.url, headers: a.headers || {}, name: t.artist + ' - ' + t.title + '.' + ext })
+  const path = await invoke<string>('download_file', { url: a.url, headers: a.headers || {}, name: t.artist + ' - ' + t.title + '.' + ext })
+  if (!path?.trim()) throw Error('下载未返回文件路径')
+  return path
 }

@@ -502,8 +502,7 @@ function handleLeaveRoom(): void {
   gap: 6px;
   padding: 6px 11px;
   border-radius: var(--radius-pill);
-  background: var(--glass-surface-control);
-  border: 1px solid var(--glass-edge);
+  background: var(--color-muted);
   font-size: 13px;
 }
 

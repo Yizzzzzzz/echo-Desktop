@@ -104,10 +104,11 @@ async function xmLogin(s: Session): Promise<Login> {
   const headers = { ...xmHeaders, Referer: base }
   const r = parse((await s.send(base + 'web/qrCode/gen?level=L', { headers })).body)
   const id = r.qrId || r.qrid
-  if (!id || !/^[a-zA-Z0-9_-]+$/.test(id) || !r.img || ![0, 200].includes(Number(r.ret ?? 0))) throw Error('获取喜马拉雅二维码失败')
+  const image = typeof r.img === 'string' ? r.img.split(',').pop()?.trim() : ''
+  if (!id || !/^[a-zA-Z0-9_-]+$/.test(id) || !image || ![0, 200].includes(Number(r.ret ?? 0))) throw Error('获取喜马拉雅二维码失败')
   let verifying = false
   return {
-    qrImage: 'data:image/png;base64,' + r.img.split(',').pop(), async poll() {
+    qrImage: 'data:image/png;base64,' + image, async poll() {
       if (!verifying) {
         const root = parse((await s.send(base + 'web/qrCode/check/' + id + '/' + Date.now(), { headers })).body)
         const message = (root.msg || root.message || root.reason || '') + (root.data?.reason || '')
@@ -140,6 +141,7 @@ async function biliLogin(s: Session): Promise<Login> {
         const user = nav && +nav.code === 0 && nav.data?.isLogin !== false ? nav.data : undefined
         return success('bilibili', s.cookie, { nickname: profileText(user?.uname), avatar: avatarUrl(user?.face) })
       }
+      if (![86038, 86090, 86101].includes(code)) throw Error(r.data.message || 'B 站扫码状态异常')
       return { status: code === 86038 ? 'expired' : code === 86090 ? 'scanned' : 'waiting', message: r.data.message }
     }
   }
@@ -190,7 +192,13 @@ async function wyLogin(s: Session): Promise<Login> {
     qrImage: await QRCode.toDataURL(url), async poll() {
       const { data: r, refresh } = await post('login/qrcode/client/login', { ...common, key, ydDeviceToken: '' },
         { 'x-loginmethod': 'QrCode', 'x-login-chain-id': chainId })
-      if (+r.code !== 803) return { status: +r.code === 800 ? 'expired' : +r.code === 802 ? 'scanned' : 'waiting', message: r.message }
+      switch (+r.code) {
+        case 800: return { status: 'expired', message: r.message }
+        case 801: return { status: 'waiting', message: r.message }
+        case 802: return { status: 'scanned', message: r.message }
+        case 803: break
+        default: throw Error(r.message || '网易云扫码状态异常 ' + r.code)
+      }
       for (const [key, value] of Object.entries(parseQrBodyCookies(r.cookie || r.data?.cookie || '')))
         s.values[key] ||= value
       if (refresh) s.values.MUSIC_U ||= refresh

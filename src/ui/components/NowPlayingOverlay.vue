@@ -495,12 +495,7 @@ watch(
   position: fixed;
   inset: 0;
   z-index: 95;
-  background:
-    radial-gradient(640px 480px at 22% 28%, color-mix(in srgb, var(--ambient-c1) 46%, transparent), transparent 68%),
-    radial-gradient(560px 420px at 80% 72%, color-mix(in srgb, var(--ambient-c2) 32%, transparent), transparent 66%),
-    var(--glass-surface-stage);
-  backdrop-filter: blur(var(--blur-panel)) saturate(var(--glass-saturate));
-  -webkit-backdrop-filter: blur(var(--blur-panel)) saturate(var(--glass-saturate));
+  background: var(--color-bg);
   color: var(--color-fg);
   display: flex;
   flex-direction: column;
@@ -554,19 +549,18 @@ watch(
   align-items: center;
   margin-left: 4px;
   padding-left: 8px;
-  border-left: 1px solid var(--glass-edge);
+  border-left: 1px solid var(--border);
   flex-shrink: 0;
 }
 
 .stage-tag {
   font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
+  font-weight: 600;
+  letter-spacing: 0.03em;
   padding: 3px 9px;
   border-radius: 6px;
-  background: var(--color-secondary-soft);
-  border: 1px solid var(--glass-edge-strong);
-  color: var(--color-fg);
+  background: var(--color-muted);
+  color: var(--color-fg-muted);
 }
 
 .np-source-badge {
@@ -574,20 +568,20 @@ watch(
   font-weight: 600;
   padding: 3px 10px;
   border-radius: var(--radius-pill);
-  border: 1px solid var(--glass-edge-strong);
-  background: var(--glass-surface-card);
+  border: 1px solid var(--border);
+  background: var(--color-card);
   color: var(--color-fg-muted);
 }
 
 .np-source-badge.is-accent {
-  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  border-color: transparent;
   color: var(--accent);
   background: var(--accent-soft);
 }
 
 .np-icon-btn {
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
   border-radius: 50%;
   display: inline-flex;
   align-items: center;
@@ -597,31 +591,30 @@ watch(
 }
 
 .np-icon-btn:hover {
-  background: var(--glass-surface-row-hover);
+  background: var(--surface-hover);
   color: var(--color-fg);
 }
 
 .np-chip-btn {
-  height: 32px;
-  padding: 0 12px;
-  border-radius: var(--radius-pill);
+  height: 30px;
+  padding: 0 11px;
+  border-radius: var(--radius-sm);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--color-fg-muted);
-  background: var(--glass-surface-card);
-  border: 1px solid var(--glass-edge);
+  background: var(--color-muted);
   transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
 
 .np-chip-btn:hover {
-  background: var(--glass-surface-card-strong);
+  background: var(--color-muted-hover);
   color: var(--color-fg);
 }
 
 .np-chip-btn.active {
-  background: var(--accent);
-  border-color: transparent;
-  color: var(--accent-contrast);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
 }
 
 .np-main {
@@ -653,10 +646,9 @@ watch(
 }
 
 .np-cover-wrap {
-  box-shadow: var(--glass-inset-top), 0 24px 64px rgba(0, 0, 0, 0.52);
-  border-radius: 22px;
+  border-radius: 20px;
   overflow: hidden;
-  border: 1px solid var(--glass-edge-strong);
+  border: 1px solid var(--border);
 }
 
 .np-meta {
@@ -694,30 +686,26 @@ watch(
   align-items: center;
   gap: 6px;
   height: 32px;
-  padding: 0 13px;
-  border-radius: var(--radius-pill);
-  background: var(--glass-surface-card);
-  border: 1px solid var(--glass-edge);
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  background: var(--color-muted);
   color: var(--color-fg);
   font-size: 12.5px;
   font-weight: 500;
-  transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
 
 .np-action-pill:hover:not(:disabled) {
-  background: var(--glass-surface-card-strong);
-  border-color: var(--glass-edge-strong);
+  background: var(--color-muted-hover);
 }
 
 .np-action-pill.liked {
-  background: rgba(244, 63, 94, 0.22);
-  border-color: rgba(244, 63, 94, 0.45);
+  background: rgba(244, 63, 94, 0.16);
   color: #FB7185;
 }
 
 .np-action-pill.is-restricted {
   background: var(--color-destructive-soft);
-  border-color: rgba(239, 68, 68, 0.35);
   color: var(--color-destructive);
 }
 
@@ -758,14 +746,12 @@ watch(
   color: var(--color-fg-muted);
   transition:
     color var(--dur-fast) var(--ease-standard),
-    transform var(--dur-fast) var(--ease-standard),
     background-color var(--dur-fast) var(--ease-standard);
 }
 
 .lyric-line:hover {
-  background: var(--glass-surface-row-hover);
+  background: var(--surface-hover);
   color: var(--color-fg);
-  transform: translateX(3px);
 }
 
 .lyric-line.passed {
@@ -774,10 +760,8 @@ watch(
 
 .lyric-line.active {
   color: var(--color-fg);
-  font-weight: 800;
-  background: var(--glass-surface-row-active);
-  border: 1px solid var(--glass-edge-strong);
-  box-shadow: var(--glass-inset-soft);
+  font-weight: 700;
+  background: var(--surface-active);
 }
 
 .lyric-time {
@@ -866,21 +850,19 @@ watch(
 }
 
 .np-play-btn {
-  width: 50px;
-  height: 50px;
+  width: 48px;
+  height: 48px;
   border-radius: 50%;
   background: var(--accent);
   color: var(--accent-contrast);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  box-shadow: var(--glass-inset-soft), 0 8px 24px rgba(var(--accent-rgb), 0.42);
-  transition: transform var(--dur-fast) var(--ease-standard), filter var(--dur-fast) var(--ease-standard);
+  transition: background-color var(--dur-fast) var(--ease-standard);
 }
 
 .np-play-btn:hover {
-  filter: brightness(1.07);
-  transform: scale(1.05);
+  background: var(--color-accent-hover);
 }
 
 .overlay-up-enter-active {
@@ -924,8 +906,8 @@ watch(
     gap: 10px 14px;
     padding: 10px 14px;
     border-radius: var(--radius-md);
-    background: var(--glass-surface-card);
-    border: 1px solid var(--glass-edge);
+    background: var(--color-card);
+    border: 1px solid var(--border);
   }
   .np-track-head {
     flex-direction: row;
@@ -938,7 +920,6 @@ watch(
   .np-cover-wrap {
     flex-shrink: 0;
     border-radius: 12px;
-    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
   }
   .np-cover-wrap :deep(.cover-box) {
     width: 60px !important;

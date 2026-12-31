@@ -127,6 +127,29 @@ export function formatDurationChinese(seconds: number): string {
   return mins > 0 ? `${hours} 小时 ${mins} 分钟` : `${hours} 小时`;
 }
 
+export function formatListeningDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '0 秒';
+  const totalSec = Math.round(seconds);
+  if (totalSec <= 0) return '0 秒';
+  if (totalSec < 60) return `${totalSec} 秒`;
+  const totalMin = Math.floor(totalSec / 60);
+  const remSec = totalSec % 60;
+  if (totalMin < 60) {
+    return remSec > 0 ? `${totalMin} 分 ${remSec} 秒` : `${totalMin} 分钟`;
+  }
+  const hours = Math.floor(totalMin / 60);
+  const remMin = totalMin % 60;
+  return remMin > 0 ? `${hours} 小时 ${remMin} 分` : `${hours} 小时`;
+}
+
+export function formatPlayCount(count: number | string | undefined | null): string {
+  const n = typeof count === 'string' ? Number(count) : count;
+  if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) return '';
+  if (n >= 100000000) return `${(n / 100000000).toFixed(1).replace(/\.0$/, '')}亿`;
+  if (n >= 10000) return `${(n / 10000).toFixed(1).replace(/\.0$/, '')}万`;
+  return String(Math.round(n));
+}
+
 export function formatGreeting(now: Date = new Date()): { title: string; subtitle: string } {
   const hour = now.getHours();
   let title = '你好';

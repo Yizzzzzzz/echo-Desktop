@@ -74,6 +74,6 @@ watch(
   align-items: center;
   justify-content: center;
   color: var(--text-muted);
-  background: linear-gradient(135deg, var(--surface-low), var(--surface-high));
+  background: var(--color-muted);
 }
 </style>

@@ -1,13 +1,13 @@
 <script setup lang="ts">
 /**
- * 左侧毛玻璃导航轨（严格对齐演示页定稿与 BRIEF-1231 要求）：
+ * 左侧可收起导航栏：
  * 1. 无单独搜索页、无自定义音源入口（自定义音源只在设置里）
- * 2. 展开态：品牌标识 / 音乐库（首页、我的音乐、我喜欢的音乐）/ 可折叠歌单区（「自建歌单 | 收藏歌单」滑块切换 + 右侧 + 行内真新建）
+ * 2. 展开态：品牌标识 / 音乐库（首页、我的音乐、我喜欢的音乐）/ 可折叠歌单区（平文字「自建歌单 | 收藏歌单」切换 + 右侧 + 行内真新建）
  * 3. 收起态：顶部 logo、首页、音乐、分隔线、+（真新建歌单）；底部头像 → 一起听 → 听歌统计 → 设置 → 展开
  * 4. 底部固定顺序不重排：一起听 (0) → 听歌统计 (1) → 设置 (2) → 收起/展开 (3)，展开横排左到右、收起竖排上到下连续平滑移动
  * 5. 账号卡位于底部按钮上方，真实头像/用户名（无登录态用占位），点击打开各平台扫码登录弹窗
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import {
   appStore,
   createLocalPlaylist,
@@ -33,12 +33,6 @@ const inlineInputRef = ref<HTMLInputElement | null>(null);
 const tabAnimating = ref(false);
 const avatarFailed = ref(false);
 
-const tabCreatedRef = ref<HTMLButtonElement | null>(null);
-const tabCollectedRef = ref<HTMLButtonElement | null>(null);
-const sliderX = ref(2);
-const sliderW = ref(56);
-
-let syncTimer: number | null = null;
 let tabAnimTimer: number | null = null;
 
 const totalQrPlatforms = computed(() => getQrLoginPlatforms().length);
@@ -83,13 +77,6 @@ const activeDownloadsCount = computed(
   () => appStore.downloads.filter((d) => d.status === 'downloading').length,
 );
 
-function syncTabSlider(): void {
-  const btn = playlistTab.value === 'created' ? tabCreatedRef.value : tabCollectedRef.value;
-  if (!btn) return;
-  sliderX.value = btn.offsetLeft;
-  sliderW.value = btn.offsetWidth;
-}
-
 function toggleSidebar(): void {
   const next = !collapsed.value;
   if (next && inlineCreateOpen.value) {
@@ -109,11 +96,10 @@ function switchPlaylistTab(next: 'created' | 'collected'): void {
   tabAnimating.value = false;
   if (tabAnimTimer !== null) window.clearTimeout(tabAnimTimer);
   void nextTick(() => {
-    syncTabSlider();
     tabAnimating.value = true;
     tabAnimTimer = window.setTimeout(() => {
       tabAnimating.value = false;
-    }, 300);
+    }, 240);
   });
 }
 
@@ -131,7 +117,6 @@ function toggleInlineCreate(): void {
   }
   inlineCreateOpen.value = true;
   void nextTick(() => {
-    syncTabSlider();
     inlineInputRef.value?.focus();
   });
 }
@@ -157,28 +142,7 @@ function openCreatePlaylistFromCollapsed(): void {
   appStore.createPlaylistModalOpen = true;
 }
 
-watch(collapsed, (isCollapsed) => {
-  if (syncTimer !== null) window.clearTimeout(syncTimer);
-  if (!isCollapsed) {
-    requestAnimationFrame(syncTabSlider);
-    syncTimer = window.setTimeout(syncTabSlider, 300);
-  }
-});
-
-watch(playlistTab, () => {
-  void nextTick(syncTabSlider);
-});
-
-onMounted(() => {
-  void nextTick(() => {
-    requestAnimationFrame(syncTabSlider);
-  });
-  window.addEventListener('resize', syncTabSlider);
-});
-
 onBeforeUnmount(() => {
-  window.removeEventListener('resize', syncTabSlider);
-  if (syncTimer !== null) window.clearTimeout(syncTimer);
   if (tabAnimTimer !== null) window.clearTimeout(tabAnimTimer);
 });
 </script>
@@ -199,11 +163,11 @@ onBeforeUnmount(() => {
         aria-label="Echo 首页"
         @click="navigate({ name: 'home' })"
       >
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <rect x="3" y="9" width="2.8" height="6" rx="1.4" fill="#A5B4FC" />
-          <rect x="7.8" y="5" width="2.8" height="14" rx="1.4" fill="#F8FAFC" />
-          <rect x="12.6" y="3" width="2.8" height="18" rx="1.4" fill="#22C55E" />
-          <rect x="17.4" y="7" width="2.8" height="10" rx="1.4" fill="#F8FAFC" />
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="3" y="9" width="2.8" height="6" rx="1.4" fill="currentColor" opacity="0.55" />
+          <rect x="7.8" y="5" width="2.8" height="14" rx="1.4" fill="currentColor" />
+          <rect x="12.6" y="3" width="2.8" height="18" rx="1.4" fill="var(--accent)" />
+          <rect x="17.4" y="7" width="2.8" height="10" rx="1.4" fill="currentColor" />
         </svg>
       </button>
       <div class="brand-title-wrap" :aria-hidden="collapsed" data-tauri-drag-region>
@@ -313,7 +277,7 @@ onBeforeUnmount(() => {
             </ul>
           </nav>
 
-          <!-- 可折叠歌单区：「自建歌单 | 收藏歌单」切换 + 右侧 + 真新建 -->
+          <!-- 可折叠歌单区：平文字「自建歌单 | 收藏歌单」切换 + 右侧 + 真新建 -->
           <section class="rail-playlists" aria-label="歌单导航">
             <div class="rail-pl-header">
               <div class="rail-pl-left">
@@ -330,16 +294,7 @@ onBeforeUnmount(() => {
                 </button>
 
                 <div class="rail-pl-tabs" role="tablist" aria-label="歌单分类切换">
-                  <span
-                    class="rail-pl-tab-slider"
-                    aria-hidden="true"
-                    :style="{
-                      '--tab-x': `${sliderX}px`,
-                      '--tab-w': `${sliderW}px`,
-                    }"
-                  />
                   <button
-                    ref="tabCreatedRef"
                     type="button"
                     class="rail-pl-tab"
                     role="tab"
@@ -350,7 +305,6 @@ onBeforeUnmount(() => {
                   </button>
                   <span class="rail-pl-divider" aria-hidden="true">|</span>
                   <button
-                    ref="tabCollectedRef"
                     type="button"
                     class="rail-pl-tab"
                     role="tab"
@@ -619,11 +573,10 @@ onBeforeUnmount(() => {
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: var(--glass-surface-panel);
-  backdrop-filter: blur(var(--blur-panel)) saturate(var(--glass-saturate));
-  -webkit-backdrop-filter: blur(var(--blur-panel)) saturate(var(--glass-saturate));
-  border-right: 1px solid var(--glass-edge);
-  box-shadow: var(--shadow-panel);
+  background: var(--chrome-panel-bg);
+  backdrop-filter: blur(var(--blur-chrome));
+  -webkit-backdrop-filter: blur(var(--blur-chrome));
+  border-right: 1px solid var(--border);
   padding: 14px 11px calc(var(--dock-h) + 12px);
   overflow: hidden;
   z-index: 15;
@@ -635,7 +588,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 11px;
   padding: 2px 3.5px 14px;
-  border-bottom: 1px solid var(--glass-edge);
+  border-bottom: 1px solid var(--border);
   margin-bottom: 12px;
   overflow: hidden;
   flex-shrink: 0;
@@ -649,24 +602,18 @@ onBeforeUnmount(() => {
 .brand-logo {
   width: 38px;
   height: 38px;
-  border-radius: 11px;
-  background: linear-gradient(135deg, var(--color-secondary), var(--color-primary));
-  border: 1px solid var(--glass-edge-strong);
+  border-radius: 10px;
+  background: var(--color-muted);
+  color: var(--color-fg);
   display: grid;
   place-items: center;
   flex-shrink: 0;
   -webkit-app-region: no-drag;
-  box-shadow: var(--glass-inset-top), 0 6px 18px rgba(67, 56, 202, 0.36);
-  transition: transform var(--dur-fast) var(--ease-standard), filter var(--dur-fast) var(--ease-standard);
+  transition: background-color var(--dur-fast) var(--ease-standard);
 }
 
 .brand-logo:hover {
-  filter: brightness(1.08);
-  transform: scale(1.03);
-}
-
-.brand-logo:active {
-  transform: scale(0.95);
+  background: var(--color-muted-hover);
 }
 
 .brand-title-wrap {
@@ -684,9 +631,9 @@ onBeforeUnmount(() => {
 }
 
 .brand-name {
-  font-size: 18px;
-  font-weight: 800;
-  letter-spacing: 0.02em;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
   line-height: 1.15;
   color: var(--color-fg);
   display: flex;
@@ -696,19 +643,18 @@ onBeforeUnmount(() => {
 
 .brand-tag {
   font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
+  font-weight: 600;
+  letter-spacing: 0.05em;
   text-transform: uppercase;
-  padding: 2px 6px;
-  border-radius: 5px;
-  background: var(--color-secondary-soft);
-  color: var(--color-fg);
-  border: 1px solid var(--glass-edge-strong);
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--color-muted);
+  color: var(--color-fg-muted);
 }
 
 .brand-sub {
   font-size: 11px;
-  color: var(--color-fg-muted);
+  color: var(--color-fg-subtle);
   margin-top: 2px;
   white-space: nowrap;
   overflow: hidden;
@@ -743,7 +689,7 @@ onBeforeUnmount(() => {
   gap: 6px;
   padding-top: 2px;
   opacity: 0;
-  transform: translateX(6px) scale(0.95);
+  transform: translateX(6px);
   visibility: hidden;
   pointer-events: none;
   transition:
@@ -754,28 +700,19 @@ onBeforeUnmount(() => {
 
 .rail-compact-btn {
   width: 44px;
-  height: 42px;
-  border-radius: 11px;
+  height: 40px;
+  border-radius: var(--radius-sm);
   display: inline-grid;
   place-items: center;
   color: var(--color-fg-muted);
-  border: 1px solid transparent;
   transition:
     background-color var(--dur-fast) var(--ease-standard),
-    color var(--dur-fast) var(--ease-standard),
-    border-color var(--dur-fast) var(--ease-standard),
-    box-shadow var(--dur-fast) var(--ease-standard),
-    transform var(--dur-fast) var(--ease-standard);
+    color var(--dur-fast) var(--ease-standard);
 }
 
 .rail-compact-btn:hover {
-  background: var(--glass-surface-row-hover);
-  border-color: var(--glass-edge);
+  background: var(--surface-hover);
   color: var(--color-fg);
-}
-
-.rail-compact-btn:active {
-  transform: scale(0.93);
 }
 
 .rail-compact-btn:focus-visible {
@@ -784,20 +721,14 @@ onBeforeUnmount(() => {
 }
 
 .rail-compact-btn[aria-current='page'] {
-  background: var(--glass-surface-row-active);
-  border-color: var(--glass-edge-strong);
-  box-shadow: var(--glass-inset-soft), 0 4px 14px rgba(4, 4, 18, 0.18);
+  background: var(--surface-active);
   color: var(--color-fg);
 }
 
-.left-rail.is-light .rail-compact-btn[aria-current='page'] {
-  color: #1E1B4B;
-}
-
 .rail-compact-divider {
-  width: 28px;
+  width: 24px;
   height: 1px;
-  background: var(--glass-edge);
+  background: var(--border);
   margin: 4px 0;
   flex-shrink: 0;
 }
@@ -818,10 +749,9 @@ onBeforeUnmount(() => {
 .nav-section-label {
   font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.05em;
   color: var(--color-fg-subtle);
   padding: 4px 10px 6px;
-  text-transform: uppercase;
 }
 
 .nav-list {
@@ -830,50 +760,34 @@ onBeforeUnmount(() => {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 
 .nav-btn {
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 11px;
-  padding: 9px 11px;
+  gap: 10px;
+  padding: 9px 10px;
   border-radius: var(--radius-sm);
   color: var(--color-fg-muted);
   font-size: 13.5px;
   font-weight: 500;
   text-align: left;
-  border: 1px solid transparent;
   transition:
     background-color var(--dur-fast) var(--ease-standard),
-    color var(--dur-fast) var(--ease-standard),
-    border-color var(--dur-fast) var(--ease-standard),
-    transform var(--dur-fast) var(--ease-standard),
-    box-shadow var(--dur-fast) var(--ease-standard);
+    color var(--dur-fast) var(--ease-standard);
 }
 
 .nav-btn:hover {
-  background: var(--glass-surface-row-hover);
-  border-color: var(--glass-edge);
+  background: var(--surface-hover);
   color: var(--color-fg);
-  transform: translateX(2px);
-}
-
-.nav-btn:active:not(:disabled) {
-  transform: scale(0.975);
 }
 
 .nav-btn[aria-current='page'] {
-  background: var(--glass-surface-row-active);
+  background: var(--surface-active);
   color: var(--color-fg);
-  border-color: var(--glass-edge-strong);
-  box-shadow: var(--glass-inset-soft), 0 4px 14px rgba(4, 4, 18, 0.14);
   font-weight: 600;
-}
-
-.left-rail.is-light .nav-btn[aria-current='page'] {
-  color: #1E1B4B;
 }
 
 .nav-label {
@@ -887,22 +801,18 @@ onBeforeUnmount(() => {
 .nav-count {
   margin-left: auto;
   font-size: 11px;
-  padding: 1px 7px;
-  border-radius: var(--radius-pill);
-  background: var(--glass-surface-control);
-  color: var(--color-fg-muted);
+  color: var(--color-fg-subtle);
 }
 
 .nav-btn[aria-current='page'] .nav-count {
-  background: var(--color-secondary);
-  color: #F8FAFC;
+  color: var(--color-fg-muted);
 }
 
-/* Collapsible Playlists Section */
+/* Collapsible Playlists Section — Flat Text Tabs (No Glass) */
 .rail-playlists {
   margin-top: 14px;
   padding-top: 12px;
-  border-top: 1px solid var(--glass-edge);
+  border-top: 1px solid var(--border);
 }
 
 .rail-pl-header {
@@ -930,12 +840,11 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   transition:
     background-color var(--dur-fast) var(--ease-standard),
-    color var(--dur-fast) var(--ease-standard),
-    transform var(--dur-fast) var(--ease-standard);
+    color var(--dur-fast) var(--ease-standard);
 }
 
 .rail-pl-collapse-btn:hover {
-  background: var(--glass-surface-row-hover);
+  background: var(--surface-hover);
   color: var(--color-fg);
 }
 
@@ -948,77 +857,40 @@ onBeforeUnmount(() => {
 }
 
 .rail-pl-tabs {
-  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 2px;
-  border-radius: 7px;
-  background: var(--glass-surface-row-hover);
-  border: 1px solid var(--glass-edge);
   min-width: 0;
 }
 
-.rail-pl-tab-slider {
-  position: absolute;
-  top: 2px;
-  bottom: 2px;
-  left: 0;
-  border-radius: 5px;
-  background: var(--glass-surface-row-active);
-  border: 1px solid var(--glass-edge-strong);
-  box-shadow: var(--glass-inset-soft);
-  pointer-events: none;
-  z-index: 0;
-  transform: translateX(var(--tab-x, 2px));
-  width: var(--tab-w, 56px);
-  transition:
-    transform var(--dur-medium) var(--ease-emphasized-decel),
-    width var(--dur-medium) var(--ease-emphasized-decel);
-}
-
-.rail-pl-tab-slider::after {
-  content: "";
-  position: absolute;
-  left: 8px;
-  right: 8px;
-  bottom: -1px;
-  height: 2px;
-  border-radius: 99px;
-  background: var(--accent);
-}
-
 .rail-pl-tab {
-  position: relative;
-  z-index: 1;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--color-fg-subtle);
-  padding: 2px 5px;
-  border-radius: 5px;
+  padding: 3px 6px;
+  border-radius: 6px;
   white-space: nowrap;
-  transition: color var(--dur-fast) var(--ease-standard);
+  background: transparent;
+  transition:
+    background-color var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard);
 }
 
 .rail-pl-tab:hover {
   color: var(--color-fg);
+  background: var(--surface-hover);
 }
 
 .rail-pl-tab[aria-selected='true'] {
   color: var(--color-fg);
   font-weight: 700;
-}
-
-.left-rail.is-light .rail-pl-tab[aria-selected='true'] {
-  color: #1E1B4B;
+  background: var(--surface-active);
 }
 
 .rail-pl-divider {
-  position: relative;
-  z-index: 1;
-  font-size: 10px;
+  font-size: 10.5px;
   color: var(--color-fg-subtle);
-  opacity: 0.42;
+  opacity: 0.4;
   user-select: none;
   pointer-events: none;
 }
@@ -1031,17 +903,14 @@ onBeforeUnmount(() => {
   place-items: center;
   color: var(--color-fg-muted);
   flex-shrink: 0;
-  border: 1px solid transparent;
   transition:
     background-color var(--dur-fast) var(--ease-standard),
-    color var(--dur-fast) var(--ease-standard),
-    border-color var(--dur-fast) var(--ease-standard);
+    color var(--dur-fast) var(--ease-standard);
 }
 
 .rail-pl-add-btn:hover {
-  background: var(--glass-surface-row-hover);
-  border-color: var(--glass-edge);
-  color: var(--accent);
+  background: var(--surface-hover);
+  color: var(--color-fg);
 }
 
 .rail-pl-add-btn :deep(svg) {
@@ -1049,8 +918,7 @@ onBeforeUnmount(() => {
 }
 
 .rail-pl-add-btn.is-open {
-  background: var(--glass-surface-row-active);
-  border-color: var(--glass-edge-strong);
+  background: var(--surface-active);
   color: var(--accent);
 }
 
@@ -1072,7 +940,7 @@ onBeforeUnmount(() => {
   opacity: 0;
   pointer-events: none;
   transition:
-    grid-template-rows 220ms var(--ease-emphasized-accel),
+    grid-template-rows 200ms var(--ease-emphasized-accel),
     opacity var(--dur-fast) var(--ease-standard-accel);
 }
 
@@ -1116,11 +984,16 @@ onBeforeUnmount(() => {
   height: 28px;
   padding: 0 8px;
   border-radius: 6px;
-  border: 1px solid var(--color-secondary);
-  background: var(--glass-surface-card-strong);
+  border: 1px solid var(--border-strong);
+  background: var(--color-muted);
   color: var(--color-fg);
   font-size: 12px;
   outline: none;
+}
+
+.rail-pl-create-input:focus {
+  border-color: var(--accent);
+  background: var(--color-card);
 }
 
 .rail-pl-create-input::placeholder {
@@ -1135,8 +1008,13 @@ onBeforeUnmount(() => {
   place-items: center;
   flex-shrink: 0;
   color: var(--color-fg-muted);
-  background: var(--glass-surface-control);
-  transition: filter var(--dur-fast) var(--ease-standard), transform var(--dur-fast) var(--ease-standard);
+  background: var(--color-muted);
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+}
+
+.rail-pl-create-action:hover {
+  background: var(--color-muted-hover);
+  color: var(--color-fg);
 }
 
 .rail-pl-create-action.is-confirm {
@@ -1144,8 +1022,8 @@ onBeforeUnmount(() => {
   color: var(--accent-contrast);
 }
 
-.rail-pl-create-action:hover {
-  filter: brightness(1.08);
+.rail-pl-create-action.is-confirm:hover {
+  background: var(--color-accent-hover);
 }
 
 .rail-pl-list {
@@ -1154,7 +1032,7 @@ onBeforeUnmount(() => {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
 }
 
 .rail-pl-list.is-tab-entering {
@@ -1164,7 +1042,7 @@ onBeforeUnmount(() => {
 @keyframes tabListReveal {
   from {
     opacity: 0;
-    transform: translateY(4px);
+    transform: translateY(3px);
   }
   to {
     opacity: 1;
@@ -1179,35 +1057,24 @@ onBeforeUnmount(() => {
   gap: 8px;
   padding: 6px 8px;
   border-radius: var(--radius-sm);
-  border: 1px solid transparent;
   color: var(--color-fg-muted);
   font-size: 12.5px;
   font-weight: 500;
   text-align: left;
   transition:
     background-color var(--dur-fast) var(--ease-standard),
-    color var(--dur-fast) var(--ease-standard),
-    border-color var(--dur-fast) var(--ease-standard),
-    transform var(--dur-fast) var(--ease-standard);
+    color var(--dur-fast) var(--ease-standard);
 }
 
 .rail-pl-item:hover {
-  background: var(--glass-surface-row-hover);
-  border-color: var(--glass-edge);
+  background: var(--surface-hover);
   color: var(--color-fg);
-  transform: translateX(2px);
 }
 
 .rail-pl-item[aria-current='page'] {
-  background: var(--glass-surface-row-active);
-  border-color: var(--glass-edge-strong);
-  box-shadow: var(--glass-inset-soft), 0 4px 12px rgba(4, 4, 18, 0.14);
+  background: var(--surface-active);
   color: var(--color-fg);
   font-weight: 600;
-}
-
-.left-rail.is-light .rail-pl-item[aria-current='page'] {
-  color: #1E1B4B;
 }
 
 .rail-pl-thumb {
@@ -1244,63 +1111,48 @@ onBeforeUnmount(() => {
   line-height: 1.5;
 }
 
-/* Bottom Area: Account Card + Fixed 4-Button Utility Bar */
+/* Bottom Area: Flat Account Card + Fixed 4-Button Utility Bar */
 .rail-bottom {
   flex-shrink: 0;
   padding-top: 10px;
   margin-top: 8px;
-  border-top: 1px solid var(--glass-edge);
+  border-top: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   transition: gap var(--dur-rail) var(--ease-rail), padding-top var(--dur-rail) var(--ease-rail);
 }
 
 .account-card {
   width: 100%;
-  height: 56px;
+  height: 52px;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 10px;
-  border-radius: var(--radius-md);
-  background: var(--glass-surface-card);
-  backdrop-filter: blur(var(--blur-chrome)) saturate(var(--glass-saturate));
-  -webkit-backdrop-filter: blur(var(--blur-chrome)) saturate(var(--glass-saturate));
-  border: 1px solid var(--glass-edge);
-  box-shadow: var(--shadow-card);
+  padding: 7px 8px;
+  border-radius: var(--radius-sm);
+  background: transparent;
   text-align: left;
   overflow: hidden;
   transition:
     height var(--dur-rail) var(--ease-rail),
     padding var(--dur-rail) var(--ease-rail),
     gap var(--dur-rail) var(--ease-rail),
-    border-radius var(--dur-rail) var(--ease-rail),
-    border-color var(--dur-fast) var(--ease-standard),
-    background-color var(--dur-fast) var(--ease-standard),
-    transform var(--dur-fast) var(--ease-standard);
+    background-color var(--dur-fast) var(--ease-standard);
 }
 
 .account-card:hover {
-  border-color: var(--glass-edge-strong);
-  background: var(--glass-surface-card-strong);
-  transform: translateY(-1px);
-}
-
-.account-card:active {
-  transform: scale(0.975);
+  background: var(--surface-hover);
 }
 
 .account-avatar {
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
-  background: linear-gradient(135deg, #3730A3 0%, #4F46E5 52%, #15803D 100%);
-  color: #FFFFFF;
-  font-size: 15px;
-  font-weight: 800;
-  border: 1.5px solid rgba(255, 255, 255, 0.24);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 4px 12px rgba(4, 6, 20, 0.28);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 700;
   display: grid;
   place-items: center;
   flex-shrink: 0;
@@ -1308,7 +1160,7 @@ onBeforeUnmount(() => {
 }
 
 .account-avatar.is-guest {
-  background: linear-gradient(135deg, var(--color-muted), var(--color-primary));
+  background: var(--color-muted);
   color: var(--color-fg-muted);
 }
 
@@ -1348,14 +1200,14 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 5px;
-  margin-top: 2px;
+  margin-top: 1px;
   white-space: nowrap;
   overflow: hidden;
 }
 
 .status-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--accent);
   flex-shrink: 0;
@@ -1365,35 +1217,28 @@ onBeforeUnmount(() => {
   background: var(--color-fg-subtle);
 }
 
-/* Fixed 4-Icon Utility Bar: [0: 一起听, 1: 听歌统计, 2: 设置, 3: 收起/展开] */
+/* Fixed 4-Icon Utility Bar: [0: 一起听, 1: 听歌统计, 2: 设置, 3: 收起/展开] — Flat */
 .rail-utility-bar {
   position: relative;
   width: 100%;
-  height: 46px;
-  border-radius: 11px;
-  background: var(--glass-surface-utility);
-  backdrop-filter: blur(var(--blur-chrome)) saturate(var(--glass-saturate));
-  -webkit-backdrop-filter: blur(var(--blur-chrome)) saturate(var(--glass-saturate));
-  border: 1px solid var(--glass-edge);
-  box-shadow: var(--glass-inset-soft), 0 6px 18px rgba(3, 4, 16, 0.24);
+  height: 42px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
   overflow: hidden;
   transition:
     height var(--dur-rail) var(--ease-rail),
     border-radius var(--dur-rail) var(--ease-rail),
-    background-color var(--dur-rail) var(--ease-rail),
-    border-color var(--dur-rail) var(--ease-rail);
+    background-color var(--dur-rail) var(--ease-rail);
 }
 
 .rail-utility-indicator {
   position: absolute;
-  top: 5px;
-  left: 5px;
-  width: calc((100% - 22px) / 4);
+  top: 4px;
+  left: 4px;
+  width: calc((100% - 20px) / 4);
   height: 34px;
-  border-radius: 7px;
-  background: var(--utility-indicator-bg);
-  border: 1px solid var(--utility-indicator-border);
-  box-shadow: var(--glass-inset-soft);
+  border-radius: 6px;
+  background: var(--surface-active);
   pointer-events: none;
   z-index: 0;
   opacity: 0;
@@ -1408,29 +1253,17 @@ onBeforeUnmount(() => {
   opacity: 1;
 }
 
-.rail-utility-indicator::after {
-  content: "";
-  position: absolute;
-  left: 28%;
-  right: 28%;
-  bottom: 2px;
-  height: 2px;
-  border-radius: 99px;
-  background: var(--utility-fg-active);
-}
-
 .rail-utility-btn {
   position: absolute;
-  top: 5px;
-  left: calc(5px + var(--u-idx, 0) * ((100% - 22px) / 4 + 4px));
-  width: calc((100% - 22px) / 4);
+  top: 4px;
+  left: calc(4px + var(--u-idx, 0) * ((100% - 20px) / 4 + 4px));
+  width: calc((100% - 20px) / 4);
   height: 34px;
   z-index: 1;
-  border-radius: 7px;
+  border-radius: 6px;
   display: inline-grid;
   place-items: center;
   color: var(--utility-fg);
-  border: 1px solid transparent;
   transition:
     top var(--dur-rail) var(--ease-rail),
     left var(--dur-rail) var(--ease-rail),
@@ -1438,19 +1271,12 @@ onBeforeUnmount(() => {
     height var(--dur-rail) var(--ease-rail),
     border-radius var(--dur-rail) var(--ease-rail),
     background-color var(--dur-fast) var(--ease-standard),
-    color var(--dur-fast) var(--ease-standard),
-    border-color var(--dur-fast) var(--ease-standard),
-    transform var(--dur-fast) var(--ease-standard);
+    color var(--dur-fast) var(--ease-standard);
 }
 
 .rail-utility-btn:hover {
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--surface-hover);
   color: var(--utility-fg-hover);
-  transform: translateY(-1px);
-}
-
-.rail-utility-btn:active {
-  transform: translateY(0) scale(0.93);
 }
 
 .rail-utility-btn[aria-current='page'] {
@@ -1458,7 +1284,7 @@ onBeforeUnmount(() => {
 }
 
 .rail-utility-btn:focus-visible {
-  outline: 2px solid #FFFFFF;
+  outline: 2px solid var(--color-ring);
   outline-offset: -2px;
 }
 
@@ -1470,7 +1296,6 @@ onBeforeUnmount(() => {
   height: 6px;
   border-radius: 50%;
   background: var(--accent);
-  box-shadow: 0 0 0 2px rgba(8, 9, 26, 0.72);
 }
 
 /* ==================== Collapsed Sidebar Rail State (68px) ==================== */
@@ -1514,28 +1339,24 @@ onBeforeUnmount(() => {
 
 .left-rail.is-collapsed .rail-compact-nav {
   opacity: 1;
-  transform: translateX(0) scale(1);
+  transform: translateX(0);
   visibility: visible;
   pointer-events: auto;
   transition:
-    opacity 200ms var(--ease-rail) 70ms,
+    opacity 180ms var(--ease-rail) 60ms,
     transform var(--dur-rail) var(--ease-rail),
     visibility 0s linear 0s;
 }
 
 .left-rail.is-collapsed .rail-bottom {
-  gap: 10px;
+  gap: 8px;
 }
 
 .left-rail.is-collapsed .account-card {
   height: 44px;
-  padding: 3px 3.5px;
+  padding: 5px 5.5px;
   gap: 0;
-  border-radius: 12px;
-}
-
-.left-rail.is-collapsed .account-card:hover {
-  transform: none;
+  border-radius: var(--radius-sm);
 }
 
 .left-rail.is-collapsed .account-meta {
@@ -1551,8 +1372,8 @@ onBeforeUnmount(() => {
 }
 
 .left-rail.is-collapsed .rail-utility-bar {
-  height: 172px;
-  border-radius: 12px;
+  height: 168px;
+  border-radius: var(--radius-sm);
 }
 
 .left-rail.is-collapsed .rail-utility-indicator {
@@ -1560,30 +1381,15 @@ onBeforeUnmount(() => {
 }
 
 .left-rail.is-collapsed .rail-utility-btn {
-  top: calc(4px + var(--u-idx, 0) * 42px);
+  top: calc(4px + var(--u-idx, 0) * 40px);
   left: 3px;
   width: calc(100% - 6px);
   height: 36px;
-  border-radius: 9px;
-}
-
-.left-rail.is-collapsed .rail-utility-btn:hover {
-  transform: none;
+  border-radius: 6px;
 }
 
 .left-rail.is-collapsed .rail-utility-btn[aria-current='page'] {
-  background: var(--utility-indicator-bg);
-  border-color: var(--utility-indicator-border);
-  box-shadow: var(--glass-inset-soft);
+  background: var(--surface-active);
   color: var(--utility-fg-active);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .nav-btn:hover,
-  .rail-pl-item:hover,
-  .rail-utility-btn:hover,
-  .account-card:hover {
-    transform: none !important;
-  }
 }
 </style>

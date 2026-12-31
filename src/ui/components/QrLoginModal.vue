@@ -418,7 +418,6 @@ onBeforeUnmount(() => {
   height: 6px;
   border-radius: 50%;
   background: var(--accent);
-  box-shadow: 0 0 6px var(--accent);
 }
 
 .qr-stage {
@@ -429,9 +428,7 @@ onBeforeUnmount(() => {
   gap: 12px;
   padding: 18px 16px;
   border-radius: var(--radius-md);
-  background: var(--glass-surface-card);
-  border: 1px solid var(--glass-edge);
-  box-shadow: var(--glass-inset-soft);
+  background: var(--color-muted);
 }
 
 .qr-connected-stage {
@@ -439,17 +436,15 @@ onBeforeUnmount(() => {
 }
 
 .connected-avatar {
-  width: 58px;
-  height: 58px;
+  width: 56px;
+  height: 56px;
   border-radius: 50%;
-  background: linear-gradient(135deg, #3730A3 0%, #4F46E5 55%, #15803D 100%);
-  color: #FFFFFF;
-  font-size: 24px;
-  font-weight: 800;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 22px;
+  font-weight: 700;
   display: grid;
   place-items: center;
-  border: 2px solid rgba(255, 255, 255, 0.28);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
 }
 
 .connected-name {
@@ -488,9 +483,9 @@ onBeforeUnmount(() => {
   width: 204px;
   height: 204px;
   padding: 10px;
-  border-radius: 14px;
+  border-radius: 12px;
   background: #FFFFFF;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  border: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: center;

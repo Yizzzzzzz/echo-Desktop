@@ -53,10 +53,8 @@ import Icons from './Icons.vue';
   gap: 9px;
   padding: 11px 15px;
   border-radius: var(--radius-md);
-  background: var(--glass-surface-overlay);
-  backdrop-filter: blur(var(--blur-overlay)) saturate(var(--glass-saturate));
-  -webkit-backdrop-filter: blur(var(--blur-overlay)) saturate(var(--glass-saturate));
-  border: 1px solid var(--glass-edge-strong);
+  background: var(--color-card);
+  border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-dropdown);
   font-size: 13px;
   font-weight: 500;
@@ -98,7 +96,7 @@ import Icons from './Icons.vue';
 }
 
 .toast-close:hover {
-  background: var(--glass-surface-row-hover);
+  background: var(--surface-hover);
   color: var(--color-fg);
 }
 

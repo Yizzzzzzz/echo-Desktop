@@ -165,15 +165,13 @@ function handleCreateAndAdd(): void {
   gap: 10px;
   padding: 10px 12px;
   border-radius: var(--radius-sm);
-  background: var(--glass-surface-control);
-  border: 1px solid var(--glass-edge);
+  background: var(--color-muted);
   text-align: left;
-  transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
+  transition: background-color var(--dur-fast) var(--ease-standard);
 }
 
 .pl-pick-row:hover {
-  background: var(--glass-surface-row-active);
-  border-color: var(--glass-edge-strong);
+  background: var(--color-muted-hover);
   color: var(--color-fg);
 }
 

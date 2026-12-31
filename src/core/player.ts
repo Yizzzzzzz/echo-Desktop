@@ -5,7 +5,8 @@ import { native } from './http'
 import { preview } from './race'
 import { canProbe, resolveOnce, resetNegativeCache, type GdAttempt } from './resolve'
 import { probeSources } from './sources'
-import { addListeningSeconds, loadJSON, recordPlay, saveJSON } from './store'
+import { loadJSON, saveJSON, trackIdentity } from './store'
+import { ListeningSession, type ListeningUpdate } from './listening'
 
 export type Mode = 'sequence' | 'shuffle' | 'repeat-one'
 interface PlayerState {
@@ -25,6 +26,13 @@ export function resumable(position: number, duration: number) {
 }
 type Remote = { tracks: Track[], index: number, position: number, playing: boolean, mode: Mode, audio?: ResolvedAudio }
 type Prepared = { id: string, audio: ResolvedAudio, media?: HTMLAudioElement }
+function sameTrack(a?: Track, b?: Track) {
+  return !!a && !!b && a.id === b.id && trackIdentity(a) === trackIdentity(b)
+}
+// A whole-second slider can land just short of a fractional media duration.
+function atEnd(position: number, duration: number) {
+  return duration > 0 && position > 0 && duration - position <= 1
+}
 export class EchoPlayer {
   readonly state = reactive<PlayerState>({
     queue: [], index: -1, playing: false, positionSec: 0, durationSec: 0, loading: false,
@@ -36,8 +44,63 @@ export class EchoPlayer {
   private prepared?: Prepared
   private upcoming?: number
   private history: number[] = []
-  private counted = false
-  private since?: number
+  private session?: ListeningSession
+  private savedQueue?: Track[]
+  private seekToEnd = false
+  private restored = false
+  private quality = '320k'
+  onListening?: (update: ListeningUpdate) => void
+  onStorageError?: (error: unknown) => void
+  resume?: { read: (t: Track) => number, write: (t: Track, position: number, duration: number) => void }
+  setQuality(value: string) {
+    if (value === this.quality) return
+    this.quality = value
+    this.clearPrefetch()
+    if (this.state.playing) this.prefetch()
+  }
+  sourcesChanged() {
+    resetNegativeCache()
+    this.clearPrefetch()
+    if (this.state.playing) this.prefetch()
+  }
+  restoreQueue() {
+    if (this.state.current || this.room) return
+    const queue = loadJSON<Track[]>('playback.queue', [])
+    const cursor = loadJSON<{ id: string, index: number, seconds: number } | null>('playback.cursor', null)
+    if (!cursor || !Array.isArray(queue) || !queue.every(t => t && typeof t.id === 'string' && t.platform && t.platformId)) return
+    const current = queue[cursor.index]
+    if (!current || trackIdentity(current) !== cursor.id) return
+    const durationSec = current.durationSec || 0
+    const seconds = current.platform === 'ximalaya' ? this.resume?.read(current) ?? 0 : cursor.seconds
+    const positionSec = Number.isFinite(seconds) && seconds > 0 && (!durationSec || seconds < durationSec) ? seconds : 0
+    Object.assign(this.state, { queue, index: cursor.index, current, positionSec, durationSec })
+    this.savedQueue = this.state.queue
+    this.restored = true
+  }
+  private saveQueue() {
+    this.savedQueue = undefined
+    if (this.room) return
+    this.persist(() => {
+      saveJSON('playback.queue', this.state.queue)
+      this.savedQueue = this.state.queue
+    })
+    this.saveCursor()
+  }
+  private saveCursor() {
+    const { current, positionSec, index } = this.state
+    // A failed queue write must not replace the previous queue's cursor.
+    if (this.room || this.savedQueue !== this.state.queue) return
+    this.persist(() => saveJSON('playback.cursor', current ? {
+      id: trackIdentity(current), index, seconds: current.platform === 'ximalaya' ? 0 : positionSec,
+    } : null))
+  }
+  queueChanged() {
+    this.saveQueue()
+    this.history = []
+    this.clearPrefetch()
+    if (this.state.playing) this.prefetch()
+    this.room?.publish('SET_QUEUE')
+  }
   private wanted = false
   private lastSaved = 0
   private probed = false
@@ -53,14 +116,24 @@ export class EchoPlayer {
   constructor() {
     globalThis.addEventListener?.('pagehide', () => this.commit())
   }
-  private account(running = false) {
-    const now = performance.now()
-    if (this.since != null) addListeningSeconds((now - this.since) / 1000)
-    this.since = running ? now : undefined
+  private persist(action: () => void) {
+    try { action() } catch (e) {
+      if (this.onStorageError) this.onStorageError(e)
+      else console.error('保存播放记录失败', e)
+    }
   }
-  private savePosition() {
+  private account(ended = false) {
+    this.persist(() => this.session?.flush(ended))
+  }
+  private savePosition(saveCursor = true) {
+    if (saveCursor) this.saveCursor()
+    if (this.restored) return
     const { current, positionSec, durationSec } = this.state
-    if (current?.platform === 'ximalaya' && !this.room) saveJSON('xm.resume.' + current.platformId, resumable(positionSec, durationSec) ? positionSec : 0)
+    if (current?.platform === 'ximalaya' && !this.room) this.persist(() => {
+      const pos = resumable(positionSec, durationSec) ? positionSec : 0
+      if (this.resume) this.resume.write(current, pos, durationSec)
+      else saveJSON('xm.resume.' + current.platformId, pos)
+    })
     this.lastSaved = Date.now()
   }
   private commit() {
@@ -81,8 +154,8 @@ export class EchoPlayer {
     const { queue, index, mode, current } = this.state
     if (!queue.length) return
     if (mode !== 'shuffle') return (index + 1) % queue.length
-    const ids = queue.flatMap((t, i) => t.id === current?.id ? [] : [i])
-    return ids[Math.floor(Math.random() * ids.length)]
+    const ids = queue.flatMap((t, i) => sameTrack(t, current) ? [] : [i])
+    return ids.length ? ids[Math.floor(Math.random() * ids.length)] : (index + 1) % queue.length
   }
   private clearPrefetch() {
     this.nextController.abort()
@@ -96,13 +169,13 @@ export class EchoPlayer {
     this.clearPrefetch()
     const index = this.upcoming = this.successor()
     const t = index == null ? undefined : this.state.queue[index]
-    if (!t || t.platform === 'ximalaya' || t.id === this.state.current?.id || this.room?.listener()) return
+    if (!t || t.platform === 'ximalaya' || sameTrack(t, this.state.current) || this.room?.listener()) return
     const { signal } = this.nextController
     const timer = setTimeout(async () => {
       try {
-        const audio = await resolveOnce(t, '320k', true, signal)
+        const audio = await resolveOnce(t, this.quality, true, signal)
         if (signal.aborted) return
-        const item: Prepared = { id: t.id, audio }
+        const item: Prepared = { id: trackIdentity(t), audio }
         if (!audio.headers && typeof Audio !== 'undefined') {
           item.media = new Audio()
           item.media.preload = 'auto'
@@ -113,25 +186,34 @@ export class EchoPlayer {
     }, 2000)
     signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
   }
-  private async start(queue: Track[], index: number, remote?: Remote) {
-    this.commit()
+  private async start(queue: Track[], index: number, remote?: Remote, restoreAt?: number) {
+    this.savePosition(false)
+    this.restored = false
+    this.seekToEnd = false
     this.controller.abort()
     this.controller = new AbortController()
     this.release()
-    const item = this.prepared?.id === queue[index]?.id ? this.prepared : undefined
+    const item = queue[index] && this.prepared?.id === trackIdentity(queue[index]) ? this.prepared : undefined
     if (item) this.prepared = undefined
     this.clearPrefetch()
     const current = queue[index], s = this.state
     this.probed = false
-    this.counted = false
+    this.session = current ? new ListeningSession(current, change => this.onListening?.(change)) : undefined
     this.retries = 0
     this.gdAttempt = { used: false }
     this.excluded.clear()
-    this.wanted = remote?.playing ?? !!current
-    const saved = current?.platform === 'ximalaya' && !this.room ? loadJSON<number>('xm.resume.' + current.platformId, 0) : 0
-    this.pendingPosition = remote?.position ?? (resumable(saved, current?.durationSec || 0) ? saved : 0)
+    this.wanted = !!current && (remote?.playing ?? true)
+    const saved = current?.platform === 'ximalaya' && !this.room ? this.resume?.read(current) ?? loadJSON<number>('xm.resume.' + current.platformId, 0) : 0
+    this.pendingPosition = remote?.position ?? restoreAt ?? (resumable(saved, current?.durationSec || 0) ? saved : 0)
     Object.assign(s, { current, queue, index, positionSec: this.pendingPosition, durationSec: current?.durationSec || 0, error: undefined, loading: !!current })
-    if (!current) return
+    if (!remote) {
+      if (s.queue === this.savedQueue) this.saveCursor()
+      else this.saveQueue()
+    }
+    if (!current) {
+      if (!remote) this.room?.publish('SET_QUEUE')
+      return
+    }
     if (!remote) this.room?.publish('SET_TRACK')
     await this.load(remote?.audio || item?.audio, remote ? undefined : item?.media)
   }
@@ -140,7 +222,7 @@ export class EchoPlayer {
     s.loading = true
     let owned: HTMLAudioElement | undefined
     try {
-      const source = candidate || await resolveOnce(t, '320k', false, signal, this.excluded, false, this.gdAttempt)
+      const source = candidate || await resolveOnce(t, this.quality, false, signal, this.excluded, false, this.gdAttempt)
       if (signal.aborted) return
       let url = source.url
       if (native() && (t.platform === 'ximalaya' || Object.keys(source.headers || {}).length)) {
@@ -160,34 +242,58 @@ export class EchoPlayer {
           s.durationSec = n
         }
         if (this.pendingPosition != null && audio.readyState >= 1) {
-          audio.currentTime = Math.min(this.pendingPosition, s.durationSec || Infinity)
+          const target = Math.min(this.pendingPosition, s.durationSec || Infinity)
+          if (audio.currentTime !== target) {
+            this.seekToEnd = atEnd(target, s.durationSec)
+            audio.currentTime = target
+          }
           this.pendingPosition = undefined
         }
       }
       audio.ondurationchange = metadata
       audio.onloadedmetadata = metadata
+      let waiting = false
+      const audible = () => !audio.muted && audio.volume > 0
+      const syncClock = () => {
+        if (!current()) return
+        if (s.playing && this.wanted && !waiting && !audio.paused && !audio.seeking && audible()) {
+          this.persist(() => this.session?.playing())
+        } else this.account()
+      }
+      audio.onvolumechange = syncClock
+      audio.onseeking = () => {
+        if (!current()) return
+        this.seekToEnd = atEnd(audio.currentTime, audio.duration || s.durationSec)
+        this.account()
+      }
+      audio.onseeked = () => {
+        if (audio.readyState >= 3) syncClock()
+      }
       audio.ontimeupdate = () => {
-        if (!current() || this.pendingPosition != null) return
+        if (!current()) return
+        this.persist(() => this.session?.progress())
+        if (this.pendingPosition != null) return
         s.positionSec = audio.currentTime
-        if (Date.now() - this.lastSaved >= 5000) {
-          if (this.since != null && performance.now() - this.since >= 1000) this.account(true)
-          this.savePosition()
-        }
+        if (Date.now() - this.lastSaved >= 5000) this.savePosition()
       }
       audio.onplaying = () => {
-        if (!current()) return
+        if (!current() || !this.wanted || audio.paused) return
+        waiting = false
         s.loading = false
         s.playing = true
-        if (!this.counted) { recordPlay(t, 0); this.counted = true }
-        this.account(true)
+        syncClock()
         if (this.upcoming == null) this.prefetch()
       }
-      audio.onwaiting = () => { if (current()) { this.account(); s.loading = true } }
-      audio.onpause = () => { if (current()) { this.account(); s.playing = false } }
+      audio.onwaiting = () => { if (current()) { this.account(); waiting = true; s.loading = true } }
+      audio.onpause = () => { if (current()) { this.account(); s.playing = false; s.loading = false } }
       audio.onended = () => {
         if (!current()) return
-        this.account()
-        this.savePosition()
+        this.account(!this.seekToEnd && this.wanted && audible())
+        s.playing = false
+        s.loading = false
+        this.wanted = false
+        this.session = new ListeningSession(t, change => this.onListening?.(change))
+        if (s.durationSec) s.positionSec = s.durationSec
         if (!this.room?.listener()) void this.next(true)
       }
       audio.onerror = fail
@@ -250,13 +356,18 @@ export class EchoPlayer {
   async playTracks(tracks: Track[], startIndex = 0) {
     if (this.room && !this.room.allowed()) return
     this.history = []
-    await this.start(tracks.slice(), tracks.length ? Math.max(0, Math.min(Math.trunc(startIndex) || 0, tracks.length - 1)) : -1)
+    const queue = tracks === this.state.queue ? tracks : tracks.slice()
+    await this.start(queue, tracks.length ? Math.max(0, Math.min(Math.trunc(startIndex) || 0, tracks.length - 1)) : -1)
   }
   async toggle() {
     if (!this.state.current || this.room && !this.room.allowed()) return
+    if (this.restored) {
+      const { queue, index, current, positionSec } = this.state
+      return this.start(queue, index, undefined, current.platform === 'ximalaya' ? undefined : positionSec)
+    }
     if (this.state.error) return this.start(this.state.queue, this.state.index)
     this.wanted = !this.wanted
-    if (!this.wanted) { this.audio?.pause(); this.state.loading = false; this.savePosition() }
+    if (!this.wanted) { this.account(); this.audio?.pause(); this.state.loading = false; this.savePosition() }
     else if (this.audio) {
       const target = this.audio
       try { await target.play() } catch (e) {
@@ -287,7 +398,14 @@ export class EchoPlayer {
   private position(sec: number) {
     if (!Number.isFinite(sec)) return
     const n = this.state.positionSec = Math.min(this.state.durationSec || Infinity, Math.max(0, sec))
-    if (this.audio && this.audio.readyState >= 1) this.audio.currentTime = n
+    if (this.audio && this.audio.readyState >= 1) {
+      this.pendingPosition = undefined
+      if (this.audio.currentTime !== n) {
+        this.account()
+        this.seekToEnd = atEnd(n, this.audio.duration || this.state.durationSec)
+        this.audio.currentTime = n
+      }
+    }
     else this.pendingPosition = n
     this.savePosition()
   }
@@ -299,25 +417,31 @@ export class EchoPlayer {
   setVolume(v: number) {
     if (!Number.isFinite(v)) return
     this.state.volume = Math.max(0, Math.min(1, v))
+    if (!this.state.volume) this.account()
     if (this.audio) this.audio.volume = this.state.volume
-    saveJSON('volume', this.state.volume)
+    this.persist(() => saveJSON('volume', this.state.volume))
   }
   setMode(m: Mode) {
     if (this.room && !this.room.allowed()) return
     this.state.mode = m
-    saveJSON('mode', m)
+    this.persist(() => saveJSON('mode', m))
     this.prefetch()
     this.room?.publish('PLAYBACK_MODE')
   }
   async applyRoom(r: Remote) {
     const s = this.state
+    this.savedQueue = undefined
     s.mode = r.mode
-    if (!r.tracks.length || r.tracks[r.index]?.id !== s.current?.id || s.error || r.audio && !this.active) return this.start(r.tracks, r.index, r)
+    if (this.restored || !sameTrack(r.tracks[r.index], s.current) || s.error || r.audio && !this.active) return this.start(r.tracks, r.index, r)
+    if (s.index !== r.index || s.queue.length !== r.tracks.length || s.queue.some((t, i) => !sameTrack(t, r.tracks[i]))) {
+      this.history = []
+      this.clearPrefetch()
+    }
     s.queue = r.tracks
     s.index = r.index
     if (Math.abs(s.positionSec - r.position) > 1.5) this.position(r.position)
     this.wanted = r.playing
-    if (!r.playing) this.audio?.pause()
+    if (!r.playing) { this.account(); this.audio?.pause() }
     else if (this.audio?.paused) await this.audio.play()
   }
 }

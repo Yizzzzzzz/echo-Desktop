@@ -75,7 +75,8 @@ async function fetchWY(t: Track) {
   for (const version of ['/v1', '']) {
     const r = await json('https://music.163.com/api/song/lyric' + version + '?id=' + enc(song.platformId) + '&lv=-1&tv=-1&rv=-1&yv=-1&ytv=-1&yrv=-1',
       { headers: { Referer: 'https://music.163.com/' }, timeout: 5000 }).catch(() => null)
-    const lines = parseLyrics(r?.yrc?.lyric || r?.lrc?.lyric || '')
+    const words = parseLyrics(r?.yrc?.lyric || '')
+    const lines = words.length ? words : parseLyrics(r?.lrc?.lyric || '')
     if (lines.length) return lines
   }
   return []
@@ -202,5 +203,6 @@ export async function fetchLyrics(t: Track): Promise<LyricLine[]> {
   if (t.album) params.album_name = t.album
   if (t.durationSec) params.duration = Math.round(t.durationSec)
   const r = await json('https://lrclib.net/api/get?' + query(params), { timeout: 8000, headers: { 'User-Agent': 'Echo-PC/1.0' } }).catch(() => null)
-  return r?.syncedLyrics ? parseLyrics(r.syncedLyrics) : plain(r?.plainLyrics || '', 3)
+  const synced = parseLyrics(r?.syncedLyrics || '')
+  return synced.length ? synced : plain(r?.plainLyrics || '', 3)
 }

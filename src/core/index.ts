@@ -7,3 +7,4 @@ export { loadJSON, saveJSON, getAccounts, saveAccount, removeAccount, recordPlay
 export { listSources, restoreDefaultSources, probeSources, deleteSources, importSource, setSourceEnabled } from './sources'
 export { EchoPlayer, player, type Mode } from './player'
 export { joinTogether } from './together'
+export * from './home'

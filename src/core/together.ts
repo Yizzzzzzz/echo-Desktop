@@ -1,6 +1,6 @@
 import { json, postJSON, validUrl, type Row } from './http'
 import { player } from './player'
-import { loadJSON, saveJSON } from './store'
+import { biliPartId, loadJSON, saveJSON } from './store'
 import type { Track, PlatformId } from './types'
 import { PLATFORMS } from './types'
 import { prompt } from './race'
@@ -19,7 +19,8 @@ export function publicMedia(value: string) {
 }
 function wireTrack(t: Track, links: string[] = []): Row {
   const channelId = t.raw?.ltwChannel || (t.platform === 'youtube' ? 'youtubeMusic' : t.platform)
-  const subAudioId = t.raw?.subAudioId || t.raw?.cid, playlistContextId = t.raw?.playlistContextId
+  const subAudioId = t.platform === 'bilibili' ? biliPartId(t) : t.raw?.subAudioId || t.raw?.cid
+  const playlistContextId = t.raw?.playlistContextId
   const suffix = channelId === 'bilibili' ? subAudioId : channelId === 'youtubeMusic' ? playlistContextId : undefined
   const stableKey = [channelId, t.platformId, suffix].filter(Boolean).join(':')
   const streamUrls = t.platform === 'ximalaya' ? [] : [...new Set(links.filter(publicMedia))].slice(0, 3)
@@ -79,7 +80,13 @@ export function joinTogether(opts: Options) {
   function publish(type: string) {
     if (closed || !hooks.allowed() || (!host && type === 'LINK_READY')) return
     const snap = snapshot(host && !!state.settings?.shareAudioLinks)
-    if (!snap) { if (type === 'HEARTBEAT') send({ type }); return }
+    if (!snap) {
+      if (type === 'HEARTBEAT') send({ type })
+      if (type === 'SET_QUEUE' && !player.state.queue.length) {
+        send({ type: host ? type : 'REQUEST_SET_QUEUE', currentIndex: -1, queue: [], shouldPlay: false })
+      }
+      return
+    }
     if (type === 'LINK_READY' && !snap.track.streamUrl) return
     const event: Row = {
       type: host ? type : 'REQUEST_' + type, currentIndex: snap.currentIndex, track: snap.track,
@@ -107,7 +114,7 @@ export function joinTogether(opts: Options) {
     if (closed || e.roomId && e.roomId !== room) return
     const applied = e.result?.applied, next = e.state || applied?.state, cause = e.causedBy || applied?.causedBy
     if (next && (next.roomId !== room || next.version < version)) return
-    if (e.type === 'room_closed' || next?.roomStatus === 'closed') { opts.onEvent(e); close(); return }
+    if (e.type === 'room_closed' || next?.roomStatus === 'closed') { opts.onEvent({ ...e, type: 'room_closed' }); close(); return }
     if (e.type === 'member_control_requested') forward(e)
     if (e.type === 'link_requested' && host && e.requestTrackStableKey === state.track?.stableKey) publish('LINK_READY')
     // Host going offline may not bump the version (or carry state at all);
@@ -115,6 +122,7 @@ export function joinTogether(opts: Options) {
     const suspended = e.type === 'room_suspended'
     if (next && (next.version !== version || suspended)) {
       state = next
+      if (state.controllerUserUuid) host = state.controllerUserUuid === userUuid
       version = next.version
       if (!host || sent.has(cause?.eventId) || cause && cause.userUuid !== userUuid || suspended) {
         const p = state.playback, index = state.currentIndex
@@ -149,7 +157,7 @@ export function joinTogether(opts: Options) {
       const { queue, index, positionSec, mode } = player.state
       void player.applyRoom({ tracks: queue, index, position: positionSec, mode, playing: false }).catch(error)
     }
-    opts.onEvent(e)
+    opts.onEvent(next ? { ...e, role: host ? 'controller' : 'member', server: base } : e)
   }
   function connect() {
     if (closed) return
@@ -198,7 +206,10 @@ export function joinTogether(opts: Options) {
         void json(endpoint() + '/state', { headers: auth() }).then(r => accept({ type: 'state', ...r })).catch(e => {
           error(e)
           // Room closed / token dead: stop instead of reconnecting forever.
-          if (/^HTTP (401|404|410)$/.test(String(e?.message || e))) close()
+          if (!closed && /^HTTP (401|404|410)$/.test(String(e?.message || e))) {
+            opts.onEvent({ type: 'disconnected' })
+            close()
+          }
         })
       }, delay * 1000)
       delay = Math.min(8, delay * 2)
@@ -240,6 +251,10 @@ export function joinTogether(opts: Options) {
     accept({ type: 'state', state: r.state, roomId: room, role: r.role, joinSecret: r.joinSecret })
     connect()
   }
-  void enter().catch(e => { error(e); close() })
+  void enter().catch(e => {
+    error(e)
+    if (!closed) opts.onEvent({ type: 'disconnected' })
+    close()
+  })
   return { send, close }
 }

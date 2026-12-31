@@ -156,11 +156,9 @@ async function locateCurrent(): Promise<void> {
   position: relative;
   width: min(372px, 92vw);
   height: 100%;
-  background: var(--glass-surface-panel);
-  backdrop-filter: blur(var(--blur-panel)) saturate(var(--glass-saturate));
-  -webkit-backdrop-filter: blur(var(--blur-panel)) saturate(var(--glass-saturate));
-  border-left: 1px solid var(--glass-edge-strong);
-  box-shadow: var(--glass-inset-top), -18px 0 48px rgba(2, 3, 14, 0.45);
+  background: var(--color-bg-elevated);
+  border-left: 1px solid var(--border);
+  box-shadow: var(--shadow-dropdown);
   display: flex;
   flex-direction: column;
 }
@@ -170,7 +168,7 @@ async function locateCurrent(): Promise<void> {
   align-items: center;
   justify-content: space-between;
   padding: 14px 16px;
-  border-bottom: 1px solid var(--glass-edge);
+  border-bottom: 1px solid var(--border);
 }
 
 .queue-header h3 {
@@ -206,28 +204,21 @@ async function locateCurrent(): Promise<void> {
   gap: 10px;
   padding: 7px 9px;
   border-radius: var(--radius-sm);
-  border: 1px solid transparent;
   cursor: pointer;
-  transition:
-    background-color var(--dur-fast) var(--ease-standard),
-    border-color var(--dur-fast) var(--ease-standard),
-    transform var(--dur-fast) var(--ease-standard);
+  transition: background-color var(--dur-fast) var(--ease-standard);
 }
 
 .queue-row:hover {
-  background: var(--glass-surface-row-hover);
-  border-color: var(--glass-edge);
-  transform: translateX(2px);
+  background: var(--surface-hover);
 }
 
 .queue-row.playing {
-  background: var(--glass-surface-row-active);
-  border-color: var(--glass-edge-strong);
-  box-shadow: var(--glass-inset-soft);
+  background: var(--surface-active);
 }
 
 .queue-row.flash {
-  box-shadow: 0 0 0 2px var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .queue-idx {
@@ -283,24 +274,23 @@ async function locateCurrent(): Promise<void> {
   position: absolute;
   right: 18px;
   bottom: 18px;
-  width: 42px;
-  height: 42px;
+  width: 40px;
+  height: 40px;
   border-radius: 50%;
-  background: var(--glass-surface-overlay);
-  backdrop-filter: blur(var(--blur-overlay));
+  background: var(--color-card);
   color: var(--accent);
-  border: 1px solid var(--glass-edge-strong);
+  border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-dropdown);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: transform var(--dur-fast) var(--ease-standard), background-color var(--dur-fast) var(--ease-standard);
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
 
 .queue-locate-btn:hover {
   background: var(--accent);
   color: var(--accent-contrast);
-  transform: scale(1.06);
+  border-color: transparent;
 }
 
 .drawer-enter-active,

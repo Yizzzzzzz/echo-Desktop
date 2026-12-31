@@ -21,6 +21,9 @@ import {
   type SourceScript,
   type Track,
 } from '../../core';
+import { clearLegacyResumes, clearRecent, trackIdentity } from '../../core/store';
+import { onSourcesChanged } from '../../core/sources';
+import { resumable } from '../../core/player';
 import { extractCoverAccent, type ExtractedAccent } from '../utils/coverColor';
 import { getQrLoginPlatforms, isXimalayaPlatform, toChineseError } from '../utils/format';
 
@@ -48,21 +51,21 @@ export interface GlassThemeMeta {
 export const GLASS_THEMES: GlassThemeMeta[] = [
   {
     id: 'midnight',
-    name: '午夜 OLED（推荐）',
-    desc: '深靛蓝午夜底色与毛玻璃光晕，长时间聆听舒适聚焦',
-    swatches: ['#0D0E21', '#4F46E5', '#22C55E'],
+    name: '午夜深色（推荐）',
+    desc: '沉静纯色暗面与克制对比，长时间聆听舒适聚焦',
+    swatches: ['#111318', '#1A1E29', '#22C55E'],
   },
   {
     id: 'oled',
     name: '极夜纯黑',
-    desc: '纯黑 OLED 低光节能，极致深邃对比度',
-    swatches: ['#000000', '#5B53F0', '#22C55E'],
+    desc: '纯黑 OLED 纯色背景，低光节能与高对比度',
+    swatches: ['#000000', '#111318', '#22C55E'],
   },
   {
     id: 'light',
     name: '晨曦浅色',
-    desc: '高透光雾面浅色玻璃，明亮清晰阅读体验',
-    swatches: ['#EAEEF8', '#4338CA', '#15803D'],
+    desc: '清爽浅色纯色表面，明亮清晰阅读体验',
+    swatches: ['#F6F7F9', '#FFFFFF', '#15803D'],
   },
 ];
 
@@ -217,8 +220,10 @@ let toastSeq = 1;
 let togetherLogSeq = 1;
 let initialized = false;
 let togetherConn: { send: (e: any) => void; close: () => void } | null = null;
-let lastTrackedPosition = 0;
-let pendingResumeSeek: { trackKey: string; sec: number } | null = null;
+function quality() {
+  const pref = appStore.settings.audioQuality;
+  return pref === 'standard' ? '128k' : pref === 'lossless' ? 'flac' : '320k';
+}
 
 function nowTimeStr(): string {
   const d = new Date();
@@ -227,7 +232,7 @@ function nowTimeStr(): string {
 
 export function trackKey(track: Track | undefined | null): string {
   if (!track) return '';
-  return `${track.platform}:${track.platformId || track.id}`;
+  return trackIdentity(track);
 }
 
 export const appStore = reactive({
@@ -348,8 +353,18 @@ export function dismissToast(id: number): void {
   if (idx !== -1) appStore.toasts.splice(idx, 1);
 }
 
+function persistLocal(write: () => void): boolean {
+  try {
+    write();
+    return true;
+  } catch (err) {
+    showToast(`本地保存失败：${toChineseError(err)}`, 'error');
+    return false;
+  }
+}
+
 function persistSettings(): void {
-  saveJSON(KEYS.settings, appStore.settings);
+  persistLocal(() => saveJSON(KEYS.settings, appStore.settings));
 }
 
 function resolveEffectiveGlassTheme(): GlassThemeId {
@@ -384,25 +399,25 @@ export function applyThemeToDocument(): void {
     root.removeAttribute('data-reduced-motion');
   }
 
-  // 封面取色仅作强调色与柔和环境光晕，不破坏毛玻璃基底可读性
+  // 封面取色仅作强调色，不影响纯色背景
   if (appStore.settings.coverAccentEnabled && appStore.extractedAccent) {
     root.style.setProperty('--accent', appStore.extractedAccent.hex);
     root.style.setProperty('--color-accent', appStore.extractedAccent.hex);
+    root.style.setProperty('--color-accent-hover', appStore.extractedAccent.hex);
     root.style.setProperty('--accent-rgb', appStore.extractedAccent.rgb);
     root.style.setProperty('--accent-contrast', appStore.extractedAccent.contrast);
     root.style.setProperty('--color-on-accent', appStore.extractedAccent.contrast);
-    root.style.setProperty('--accent-soft', `rgba(${appStore.extractedAccent.rgb}, ${dark ? 0.19 : 0.13})`);
-    root.style.setProperty('--accent-soft-hover', `rgba(${appStore.extractedAccent.rgb}, ${dark ? 0.28 : 0.21})`);
-    root.style.setProperty('--ambient-c2', appStore.extractedAccent.hex);
+    root.style.setProperty('--accent-soft', `rgba(${appStore.extractedAccent.rgb}, ${dark ? 0.16 : 0.11})`);
+    root.style.setProperty('--accent-soft-hover', `rgba(${appStore.extractedAccent.rgb}, ${dark ? 0.24 : 0.18})`);
   } else {
     root.style.removeProperty('--accent');
     root.style.removeProperty('--color-accent');
+    root.style.removeProperty('--color-accent-hover');
     root.style.removeProperty('--accent-rgb');
     root.style.removeProperty('--accent-contrast');
     root.style.removeProperty('--color-on-accent');
     root.style.removeProperty('--accent-soft');
     root.style.removeProperty('--accent-soft-hover');
-    root.style.removeProperty('--ambient-c2');
   }
 }
 
@@ -432,6 +447,7 @@ export function updateSettings<K extends keyof PersistedSettings>(key: K, value:
     }
   }
   persistSettings();
+  if (key === 'audioQuality') player.setQuality(quality());
   if (
     key === 'glassTheme' ||
     key === 'colorMode' ||
@@ -532,7 +548,7 @@ export async function handleProbeSources(): Promise<void> {
     appStore.sources = [...updated];
     const enabledCount = updated.filter((s) => s.enabled).length;
     const availableCount = updated.filter((s) => s.probe?.status === 'available').length;
-    appStore.sourcesNotice = `探活完成：可用 ${availableCount} 个，已启用 ${enabledCount} / 共 ${updated.length} 个音源（可用自动开启、不可用自动关闭；手动停用与全部超时时保持原状态）`;
+    appStore.sourcesNotice = `探活完成：可用 ${availableCount} 个，已启用 ${enabledCount} / 共 ${updated.length} 个音源（可用自动开启、不可用自动关闭；手动停用或全部失败时保持原状态）`;
     showToast(appStore.sourcesNotice, availableCount > 0 ? 'success' : 'error');
   } catch (err) {
     const msg = `一键探活失败：${toChineseError(err)}`;
@@ -553,9 +569,10 @@ export async function handleImportSource(textOrUrl: string): Promise<SourceScrip
 export function handleDeleteSources(ids: string[]): void {
   if (ids.length === 0) return;
   try {
+    const before = listSources().length;
     const remaining = deleteSources(ids);
     appStore.sources = [...remaining];
-    showToast(`已删除 ${ids.length} 个音源`, 'success');
+    showToast(`已删除 ${before - remaining.length} 个音源`, before === remaining.length ? 'info' : 'success');
   } catch (err) {
     showToast(`删除音源失败：${toChineseError(err)}`, 'error');
   }
@@ -572,6 +589,16 @@ export function handleToggleSource(id: string, enabled: boolean): void {
 
 /* ==================== 歌单与收藏 ==================== */
 
+function saveLibrary<K extends 'localPlaylists' | 'likedTracks' | 'favoritePlaylists' | 'downloads' | 'searchHistory' | 'playEvents'>(key: K, next: typeof appStore[K]) {
+  if (!persistLocal(() => saveJSON(KEYS[key], next))) return false;
+  appStore[key] = next;
+  return true;
+}
+
+function replacePlaylist(target: Playlist, changes: Partial<Playlist>) {
+  return saveLibrary('localPlaylists', appStore.localPlaylists.map(p => p.id === target.id ? { ...p, ...changes } : p));
+}
+
 export function isTrackLiked(track: Track | undefined | null): boolean {
   if (!track) return false;
   const k = trackKey(track);
@@ -581,14 +608,12 @@ export function isTrackLiked(track: Track | undefined | null): boolean {
 export function toggleLikeTrack(track: Track): void {
   const k = trackKey(track);
   const idx = appStore.likedTracks.findIndex((t) => trackKey(t) === k);
-  if (idx >= 0) {
-    appStore.likedTracks.splice(idx, 1);
-    showToast(`已从「我喜欢的音乐」移除「${track.title}」`, 'info');
-  } else {
-    appStore.likedTracks.unshift({ ...track });
-    showToast(`已收藏「${track.title}」到我喜欢`, 'success');
-  }
-  saveJSON(KEYS.likedTracks, appStore.likedTracks);
+  const next = appStore.likedTracks.slice();
+  if (idx >= 0) next.splice(idx, 1);
+  else next.unshift({ ...track });
+  if (!saveLibrary('likedTracks', next)) return;
+  if (idx >= 0) showToast(`已从「我喜欢的音乐」移除「${track.title}」`, 'info');
+  else showToast(`已收藏「${track.title}」到我喜欢`, 'success');
 }
 
 export function createLocalPlaylist(rawName: string): { ok: boolean; error?: string; playlist?: Playlist } {
@@ -605,8 +630,7 @@ export function createLocalPlaylist(rawName: string): { ok: boolean; error?: str
     name,
     tracks: [],
   };
-  appStore.localPlaylists.unshift(playlist);
-  saveJSON(KEYS.localPlaylists, appStore.localPlaylists);
+  if (!saveLibrary('localPlaylists', [playlist, ...appStore.localPlaylists])) return { ok: false, error: '歌单保存失败' };
   showToast(`已创建歌单「${name}」`, 'success');
   return { ok: true, playlist };
 }
@@ -622,8 +646,7 @@ export function renameLocalPlaylist(playlistId: string, rawName: string): { ok: 
   if (appStore.localPlaylists.some((p) => p.id !== playlistId && p.name.toLowerCase() === name.toLowerCase())) {
     return { ok: false, error: '已存在同名歌单，请换一个名称' };
   }
-  target.name = name;
-  saveJSON(KEYS.localPlaylists, appStore.localPlaylists);
+  if (!replacePlaylist(target, { name })) return { ok: false, error: '歌单保存失败' };
   showToast(`歌单已重命名为「${name}」`, 'success');
   return { ok: true };
 }
@@ -631,8 +654,9 @@ export function renameLocalPlaylist(playlistId: string, rawName: string): { ok: 
 export function deleteLocalPlaylist(playlistId: string): void {
   const idx = appStore.localPlaylists.findIndex((p) => p.id === playlistId);
   if (idx < 0) return;
-  const [removed] = appStore.localPlaylists.splice(idx, 1);
-  saveJSON(KEYS.localPlaylists, appStore.localPlaylists);
+  const next = appStore.localPlaylists.slice();
+  const [removed] = next.splice(idx, 1);
+  if (!saveLibrary('localPlaylists', next)) return;
   const cur = currentRoute();
   if (cur.name === 'playlist' && cur.playlistId === playlistId) {
     navigate({ name: 'library' });
@@ -647,17 +671,18 @@ export function addTracksToPlaylist(playlistId: string, tracks: Track[]): number
     return 0;
   }
   const existing = new Set(target.tracks.map((t) => trackKey(t)));
+  const next = target.tracks.slice();
   let added = 0;
   for (const t of tracks) {
     const k = trackKey(t);
     if (!existing.has(k)) {
-      target.tracks.push({ ...t });
+      next.push({ ...t });
       existing.add(k);
       added++;
     }
   }
-  saveJSON(KEYS.localPlaylists, appStore.localPlaylists);
   if (added > 0) {
+    if (!replacePlaylist(target, { tracks: next })) return 0;
     showToast(`已添加 ${added} 首曲目到「${target.name}」`, 'success');
   } else {
     showToast(`曲目已在「${target.name}」中`, 'info');
@@ -669,9 +694,9 @@ export function removeTracksFromPlaylist(playlistId: string, trackKeys: Set<stri
   const target = appStore.localPlaylists.find((p) => p.id === playlistId);
   if (!target) return;
   const before = target.tracks.length;
-  target.tracks = target.tracks.filter((t) => !trackKeys.has(trackKey(t)));
-  saveJSON(KEYS.localPlaylists, appStore.localPlaylists);
-  const removed = before - target.tracks.length;
+  const tracks = target.tracks.filter((t) => !trackKeys.has(trackKey(t)));
+  if (!replacePlaylist(target, { tracks })) return;
+  const removed = before - tracks.length;
   if (removed > 0) showToast(`已从歌单移除 ${removed} 首曲目`, 'info');
 }
 
@@ -681,14 +706,12 @@ export function isFavoritePlaylist(platform: PlatformId, id: string): boolean {
 
 export function toggleFavoritePlaylist(refItem: RemotePlaylistRef): void {
   const idx = appStore.favoritePlaylists.findIndex((p) => p.platform === refItem.platform && p.id === refItem.id);
-  if (idx >= 0) {
-    appStore.favoritePlaylists.splice(idx, 1);
-    showToast(`已取消收藏「${refItem.title}」`, 'info');
-  } else {
-    appStore.favoritePlaylists.unshift({ ...refItem });
-    showToast(`已收藏歌单「${refItem.title}」`, 'success');
-  }
-  saveJSON(KEYS.favoritePlaylists, appStore.favoritePlaylists);
+  const next = appStore.favoritePlaylists.slice();
+  if (idx >= 0) next.splice(idx, 1);
+  else next.unshift({ ...refItem });
+  if (!saveLibrary('favoritePlaylists', next)) return;
+  if (idx >= 0) showToast(`已取消收藏「${refItem.title}」`, 'info');
+  else showToast(`已收藏歌单「${refItem.title}」`, 'success');
 }
 
 /* ==================== 搜索历史 ==================== */
@@ -696,18 +719,15 @@ export function toggleFavoritePlaylist(refItem: RemotePlaylistRef): void {
 export function pushSearchHistory(keyword: string): void {
   const clean = keyword.trim();
   if (!clean) return;
-  appStore.searchHistory = [clean, ...appStore.searchHistory.filter((k) => k !== clean)].slice(0, 15);
-  saveJSON(KEYS.searchHistory, appStore.searchHistory);
+  saveLibrary('searchHistory', [clean, ...appStore.searchHistory.filter((k) => k !== clean)].slice(0, 15));
 }
 
 export function removeSearchHistoryItem(keyword: string): void {
-  appStore.searchHistory = appStore.searchHistory.filter((k) => k !== keyword);
-  saveJSON(KEYS.searchHistory, appStore.searchHistory);
+  saveLibrary('searchHistory', appStore.searchHistory.filter((k) => k !== keyword));
 }
 
 export function clearSearchHistory(): void {
-  appStore.searchHistory = [];
-  saveJSON(KEYS.searchHistory, []);
+  if (!saveLibrary('searchHistory', [])) return;
   showToast('已清空搜索历史', 'info');
 }
 
@@ -739,8 +759,12 @@ export function getMergedRecentTracks(): Track[] {
 }
 
 export function clearLocalRecentTracks(): void {
+  if (!persistLocal(() => {
+    saveJSON(KEYS.recentTracks, []);
+    clearRecent();
+  })) return;
   appStore.localRecent = [];
-  saveJSON(KEYS.recentTracks, []);
+  appStore.statsVersion++;
   showToast('已清空本地最近播放记录', 'info');
 }
 
@@ -749,30 +773,23 @@ export async function playTrackList(tracks: Track[], startIndex = 0): Promise<vo
     showToast('当前列表没有可播放的曲目', 'error');
     return;
   }
-  const safeIdx = Math.max(0, Math.min(startIndex, tracks.length - 1));
-  const target = tracks[safeIdx];
-
-  if (appStore.settings.ximalayaResumeEnabled && isXimalayaPlatform(target.platform)) {
-    const saved = appStore.ximalayaResumes[trackKey(target)];
-    if (saved && saved.positionSec > 5 && (!saved.durationSec || saved.positionSec < saved.durationSec - 5)) {
-      pendingResumeSeek = { trackKey: trackKey(target), sec: saved.positionSec };
-    } else {
-      pendingResumeSeek = null;
-    }
-  } else {
-    pendingResumeSeek = null;
+  const safeIdx = Math.max(0, Math.min(Math.trunc(startIndex) || 0, tracks.length - 1));
+  if (player.room && !player.room.allowed()) {
+    showToast('当前房间不允许听众控制播放', 'error');
+    return;
   }
-
   try {
     await player.playTracks(tracks, safeIdx);
-    pushLocalRecent(target);
-    broadcastTogetherState('play');
   } catch (err) {
     showToast(`播放失败：${toChineseError(err)}`, 'error');
   }
 }
 
 export function enqueueTrack(track: Track): void {
+  if (player.room && !player.room.allowed()) {
+    showToast('当前房间不允许听众修改队列', 'error');
+    return;
+  }
   if (!player.state.queue.length) {
     void playTrackList([track], 0);
     return;
@@ -786,62 +803,64 @@ export async function startDownloadTrack(track: Track): Promise<void> {
     showToast('喜马拉雅节目禁止下载与本地音频缓存', 'error');
     return;
   }
-  const id = `${trackKey(track)}_${Date.now()}`;
+  if (appStore.downloads.some(d => d.status === 'downloading' && trackKey(d.track) === trackKey(track))) {
+    showToast('该曲目正在下载', 'info');
+    return;
+  }
+  const id = `${trackKey(track)}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const rec = reactive<DownloadRecord>({
     id,
     track: { ...track },
     status: 'downloading',
     updatedAt: Date.now(),
   });
-  appStore.downloads.unshift(rec);
-  saveJSON(KEYS.downloads, appStore.downloads.slice(0, 200));
+  const next = [rec, ...appStore.downloads];
+  if (!saveLibrary('downloads', next.slice(0, 200))) return;
   showToast(`正在下载「${track.title}」…`, 'info');
 
   try {
-    const savedPath = await downloadTrack(track);
-    const target = appStore.downloads.find((d) => d.id === id) ?? rec;
-    target.status = 'done';
-    target.savedPath = savedPath;
-    target.updatedAt = Date.now();
-    saveJSON(KEYS.downloads, appStore.downloads.slice(0, 200));
-    showToast(savedPath ? `下载完成：${savedPath}` : `「${track.title}」下载完成`, 'success');
+    const savedPath = await downloadTrack(track, quality());
+    rec.status = 'done';
+    rec.savedPath = savedPath;
+    showToast(`下载完成：${savedPath}`, 'success');
   } catch (err) {
-    const msg = toChineseError(err, '下载失败');
-    const target = appStore.downloads.find((d) => d.id === id) ?? rec;
-    target.status = 'error';
-    target.error = msg;
-    target.updatedAt = Date.now();
-    saveJSON(KEYS.downloads, appStore.downloads.slice(0, 200));
-    showToast(`下载失败（${track.title}）：${msg}`, 'error');
+    rec.status = 'error';
+    rec.error = toChineseError(err, '下载失败');
+    showToast(`下载失败（${track.title}）：${rec.error}`, 'error');
   }
+  rec.updatedAt = Date.now();
+  // Disk transfer and saving its history can fail independently.
+  saveLibrary('downloads', appStore.downloads.slice());
 }
 
 export function removeDownloadRecord(id: string): void {
-  appStore.downloads = appStore.downloads.filter((d) => d.id !== id);
-  saveJSON(KEYS.downloads, appStore.downloads);
+  saveLibrary('downloads', appStore.downloads.filter((d) => d.id !== id));
 }
 
 export function clearXimalayaResumes(): void {
+  if (!persistLocal(() => {
+    clearLegacyResumes();
+    saveJSON(KEYS.ximalayaResumes, {});
+  })) return;
   appStore.ximalayaResumes = {};
-  saveJSON(KEYS.ximalayaResumes, {});
   showToast('已清除全部喜马拉雅断点续播记录', 'info');
 }
 
 export function getXimalayaResumeForTrack(track: Track): XimalayaResumeEntry | null {
-  if (!isXimalayaPlatform(track.platform)) return null;
+  if (!appStore.settings.ximalayaResumeEnabled || !isXimalayaPlatform(track.platform)) return null;
   return appStore.ximalayaResumes[trackKey(track)] ?? null;
 }
 
 export function getLatestXimalayaResumeForAlbum(albumId: string): XimalayaResumeEntry | null {
+  if (!appStore.settings.ximalayaResumeEnabled) return null;
   const matches = Object.values(appStore.ximalayaResumes)
-    .filter((entry) => entry.albumId === albumId && entry.positionSec > 5)
+    .filter((entry) => entry.albumId === albumId && resumable(entry.positionSec, entry.durationSec))
     .sort((a, b) => b.updatedAt - a.updatedAt);
   return matches[0] ?? null;
 }
 
 export function clearLocalPlayEvents(): void {
-  appStore.playEvents = [];
-  saveJSON(KEYS.playEvents, []);
+  if (!saveLibrary('playEvents', [])) return;
   appStore.statsVersion += 1;
   showToast('已清空本地详细播放节律记录', 'info');
 }
@@ -948,8 +967,9 @@ export function disconnectTogetherRoom(silent = false): void {
   }
 }
 
-export function broadcastTogetherState(_action: 'play' | 'pause' | 'seek' | 'sync'): void {
-  // 同步由 core 内部完成：joinTogether 把 hooks 挂到 player.room
+/** @deprecated 播放控件仍调用此接口。播放器已发布播放、暂停和跳转事件。 */
+export function broadcastTogetherState(action: 'play' | 'pause' | 'seek' | 'sync'): void {
+  if (action === 'sync' && player.room && !player.room.listener()) player.room.publish('SET_QUEUE');
 }
 
 function handleTogetherEvent(event: any): void {
@@ -967,13 +987,14 @@ function handleTogetherEvent(event: any): void {
     return;
   }
 
-  if (type === 'room_closed' || event.state?.roomStatus === 'closed') {
+  if (type === 'room_closed' || type === 'disconnected' || event.state?.roomStatus === 'closed') {
+    appStore.together.joinSecret = '';
     appStore.together.connecting = false;
     appStore.together.connected = false;
     appStore.together.role = 'none';
     appStore.together.members = [];
-    appStore.together.notice = '房间已关闭';
-    pushTogetherLog('一起听房间已关闭', 'error');
+    appStore.together.notice = type === 'disconnected' ? '房间连接已断开' : '房间已关闭';
+    pushTogetherLog(appStore.together.notice, 'error');
     return;
   }
 
@@ -985,6 +1006,8 @@ function handleTogetherEvent(event: any): void {
     appStore.together.error = '';
     const roomId = String(event.roomId ?? state.roomId ?? appStore.together.room ?? '');
     if (roomId) appStore.together.room = roomId;
+    if (event.server) appStore.together.server = event.server;
+    appStore.together.allowListenerControl = state.settings?.allowMemberControl === true;
     if (typeof event.joinSecret === 'string' && event.joinSecret) {
       appStore.together.joinSecret = event.joinSecret;
     }
@@ -1023,6 +1046,7 @@ export function initAppStore(): void {
   applyThemeToDocument();
   refreshAccounts();
   refreshSources();
+  if (!appStore.localRecent.length && getStats().recent.length) appStore.localRecent = getStats().recent;
 
   if (appStore.downloads.some((d) => d.status === 'downloading')) {
     for (const d of appStore.downloads) {
@@ -1032,7 +1056,7 @@ export function initAppStore(): void {
         d.updatedAt = Date.now();
       }
     }
-    saveJSON(KEYS.downloads, appStore.downloads.slice(0, 200));
+    saveLibrary('downloads', appStore.downloads.slice(0, 200));
   }
 
   if (typeof window !== 'undefined' && window.matchMedia) {
@@ -1045,79 +1069,66 @@ export function initAppStore(): void {
     });
   }
 
-  watch(
-    () => player.state.current,
-    (nextTrack, prevTrack) => {
-      if (prevTrack && lastTrackedPosition >= 3) {
-        const sec = Math.round(lastTrackedPosition);
-        appStore.playEvents.unshift({
-          trackId: trackKey(prevTrack),
-          platform: String(prevTrack.platform),
-          title: prevTrack.title,
-          artist: prevTrack.artist,
-          playedAt: Date.now(),
-          seconds: sec,
-        });
-        if (appStore.playEvents.length > 2000) appStore.playEvents.length = 2000;
-        saveJSON(KEYS.playEvents, appStore.playEvents);
-        appStore.statsVersion += 1;
-      }
-
-      lastTrackedPosition = 0;
-
-      if (nextTrack) {
-        pushLocalRecent(nextTrack);
-        void refreshCoverAccentForCurrentTrack();
-      } else {
-        appStore.extractedAccent = null;
-        applyThemeToDocument();
-      }
+  player.setQuality(quality());
+  player.onStorageError = err => showToast(`保存播放记录失败：${toChineseError(err)}`, 'error');
+  player.resume = {
+    read(track) {
+      if (!appStore.settings.ximalayaResumeEnabled) return 0;
+      const entry = appStore.ximalayaResumes[trackKey(track)];
+      const pos = loadJSON<number>('xm.resume.' + track.platformId, entry?.positionSec ?? 0);
+      return resumable(pos, track.durationSec || entry?.durationSec || 0) ? pos : 0;
     },
-    { immediate: true },
-  );
+    write(track, positionSec, durationSec) {
+      if (!appStore.settings.ximalayaResumeEnabled) return;
+      const trackId = trackKey(track);
+      saveJSON('xm.resume.' + track.platformId, positionSec);
+      if (!positionSec) delete appStore.ximalayaResumes[trackId];
+      else appStore.ximalayaResumes[trackId] = {
+        trackId, albumId: track.raw?.albumId, title: track.title, artist: track.artist,
+        cover: track.cover, positionSec, durationSec, updatedAt: Date.now(), track: { ...track },
+      };
+      saveJSON(KEYS.ximalayaResumes, appStore.ximalayaResumes);
+    },
+  };
+  player.restoreQueue();
+  onSourcesChanged(items => {
+    appStore.sources = items;
+    player.sourcesChanged();
+  });
+  player.onListening = ({ track, recent, firstCount, countedAt, listenedMs }) => {
+    appStore.statsVersion++;
+    if (recent) pushLocalRecent(track);
+    if (countedAt == null) return;
+    const trackId = trackKey(track);
+    if (firstCount) {
+      appStore.playEvents.unshift({
+        trackId, platform: track.platform, title: track.title, artist: track.artist,
+        playedAt: countedAt, seconds: listenedMs / 1000,
+      });
+      if (appStore.playEvents.length > 2000) appStore.playEvents.length = 2000;
+    } else {
+      const event = appStore.playEvents[0];
+      // A clear during playback must not resurrect a previously counted event.
+      if (!event || event.trackId !== trackId || event.playedAt !== countedAt) return;
+      event.seconds = listenedMs / 1000;
+    }
+    saveJSON(KEYS.playEvents, appStore.playEvents);
+  };
 
-  let lastResumeSavedAt = 0;
-  watch(
-    () => player.state.positionSec,
-    (pos) => {
-      const cur = player.state.current;
-      if (!cur) return;
-
-      if (pendingResumeSeek && pendingResumeSeek.trackKey === trackKey(cur) && player.state.durationSec > 10) {
-        const seekTarget = pendingResumeSeek.sec;
-        pendingResumeSeek = null;
-        player.seek(seekTarget);
-        const mins = Math.floor(seekTarget / 60);
-        const secs = Math.floor(seekTarget % 60);
-        showToast(`已从 ${mins}:${String(secs).padStart(2, '0')} 断点续播`, 'info');
+  watch(() => player.state.current, () => void refreshCoverAccentForCurrentTrack(), { immediate: true });
+  // QueueDrawer splices in place and adjusts the index synchronously. Observe
+  // after both mutations, ignoring whole queue replacements by start/applyRoom.
+  watch(() => ({ queue: player.state.queue, tracks: player.state.queue.slice(), index: player.state.index }),
+    (next, prev) => {
+      if (next.queue !== prev.queue || next.tracks.length === prev.tracks.length) return;
+      if (player.room && !player.room.allowed()) {
+        player.state.queue = prev.tracks;
+        player.state.index = prev.index;
+        showToast('当前房间不允许听众修改队列', 'error');
         return;
       }
-
-      if (pos > lastTrackedPosition && pos - lastTrackedPosition < 15) {
-        lastTrackedPosition = pos;
-      }
-
-      if (appStore.settings.ximalayaResumeEnabled && isXimalayaPlatform(cur.platform)) {
-        const now = Date.now();
-        if (now - lastResumeSavedAt > 4000 && pos > 3) {
-          lastResumeSavedAt = now;
-          const k = trackKey(cur);
-          appStore.ximalayaResumes[k] = {
-            trackId: k,
-            albumId: cur.raw?.albumId,
-            title: cur.title,
-            artist: cur.artist,
-            cover: cur.cover,
-            positionSec: pos,
-            durationSec: player.state.durationSec || cur.durationSec || 0,
-            updatedAt: now,
-            track: { ...cur },
-          };
-          saveJSON(KEYS.ximalayaResumes, appStore.ximalayaResumes);
-        }
-      }
-    },
-  );
+      player.queueChanged();
+    });
 
   watch(
     () => player.state.error,

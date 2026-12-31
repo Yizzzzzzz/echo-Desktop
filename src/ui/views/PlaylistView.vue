@@ -630,8 +630,8 @@ function handleDeletePlaylist(): void {
 .liked-hero-cover {
   width: 148px;
   height: 148px;
-  border-radius: 16px;
-  background: linear-gradient(135deg, #f05a7e, #d93654);
+  border-radius: 14px;
+  background: #E11D48;
   color: #ffffff;
   display: flex;
   align-items: center;
@@ -702,15 +702,14 @@ function handleDeletePlaylist(): void {
   width: min(320px, 100%);
   padding: 6px 12px;
   border-radius: var(--radius-pill);
-  background: var(--glass-surface-control);
-  border: 1px solid var(--glass-edge);
-  box-shadow: var(--glass-inset-soft);
+  background: var(--color-muted);
+  border: 1px solid transparent;
   color: var(--color-fg-muted);
 }
 
 .pl-search-box:focus-within {
-  border-color: var(--color-secondary);
-  background: var(--glass-surface-card-strong);
+  border-color: var(--border-strong);
+  background: var(--color-card);
 }
 
 .pl-search-input {

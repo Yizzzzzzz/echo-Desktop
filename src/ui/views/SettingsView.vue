@@ -532,15 +532,15 @@ onMounted(() => {
 
     <!-- 3. 外观与主题 -->
     <section
-      v-if="matchesSection(['主题', '外观', '毛玻璃', '午夜', 'OLED', '深色', '浅色', '封面取色', '强调色', '情绪进度条', '高潮', '动效', '减少动态'])"
+      v-if="matchesSection(['主题', '外观', '午夜', 'OLED', '深色', '浅色', '封面取色', '强调色', '情绪进度条', '高潮', '动效', '减少动态'])"
       id="settings-appearance"
       class="card section-card"
     >
-      <h2>外观与毛玻璃主题</h2>
+      <h2>外观与主题</h2>
 
       <div class="glass-theme-block">
-        <div class="setting-label">桌面毛玻璃主题</div>
-        <div class="setting-hint">支持午夜 OLED、极夜纯黑与晨曦浅色三种分级毛玻璃视觉方案</div>
+        <div class="setting-label">桌面主题</div>
+        <div class="setting-hint">支持午夜深色、极夜纯黑与晨曦浅色三种纯色简洁视觉方案</div>
         <div class="theme-cards">
           <button
             v-for="t in GLASS_THEMES"
@@ -602,9 +602,9 @@ onMounted(() => {
 
       <div class="setting-row">
         <div>
-          <div class="setting-label">封面取色（强调色与氛围光晕）</div>
+          <div class="setting-label">封面取色（仅作强调色）</div>
           <div class="setting-hint">
-            从当前播放专辑封面提取主色作为按钮与高亮强调色，并柔和点缀毛玻璃背景光晕
+            从当前播放专辑封面提取主色作为播放按钮与高亮强调色，背景保持纯色
           </div>
         </div>
         <div class="inline-right">
@@ -926,15 +926,14 @@ onMounted(() => {
   width: min(340px, 100%);
   padding: 6px 12px;
   border-radius: var(--radius-pill);
-  background: var(--glass-surface-control);
-  border: 1px solid var(--glass-edge);
-  box-shadow: var(--glass-inset-soft);
+  background: var(--color-muted);
+  border: 1px solid transparent;
   color: var(--color-fg-muted);
 }
 
 .settings-search:focus-within {
-  border-color: var(--color-secondary);
-  background: var(--glass-surface-card-strong);
+  border-color: var(--border-strong);
+  background: var(--color-card);
 }
 
 .glass-theme-block {
@@ -953,24 +952,22 @@ onMounted(() => {
 .theme-card-btn {
   padding: 13px;
   border-radius: var(--radius-md);
-  border: 2px solid var(--glass-edge);
-  background: var(--glass-surface-control);
-  box-shadow: var(--glass-inset-soft);
+  border: 1.5px solid var(--border);
+  background: var(--color-muted);
   text-align: left;
   transition:
     border-color var(--dur-fast) var(--ease-standard),
-    background-color var(--dur-fast) var(--ease-standard),
-    transform var(--dur-fast) var(--ease-standard);
+    background-color var(--dur-fast) var(--ease-standard);
 }
 
 .theme-card-btn:hover {
-  border-color: var(--glass-edge-strong);
-  transform: translateY(-1px);
+  background: var(--color-muted-hover);
+  border-color: var(--border-strong);
 }
 
 .theme-card-btn[aria-pressed='true'] {
   border-color: var(--accent);
-  background: var(--glass-surface-row-active);
+  background: var(--surface-active);
 }
 
 .theme-swatches {
@@ -1235,10 +1232,10 @@ onMounted(() => {
 
 .segmented {
   display: inline-flex;
-  padding: 3px;
+  padding: 2px;
   border-radius: var(--radius-sm);
-  background: var(--glass-surface-control);
-  border: 1px solid var(--glass-edge);
+  background: var(--color-muted);
+  gap: 2px;
 }
 
 .seg-btn {
@@ -1249,10 +1246,9 @@ onMounted(() => {
 }
 
 .seg-btn.active {
-  background: var(--glass-surface-card-strong);
+  background: var(--color-card);
   color: var(--color-fg);
   font-weight: 600;
-  box-shadow: var(--glass-inset-soft);
 }
 
 .preset-block {
@@ -1273,10 +1269,10 @@ onMounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 14px;
+  padding: 6px 13px;
   border-radius: var(--radius-pill);
-  background: var(--glass-surface-control);
-  border: 1.5px solid var(--glass-edge);
+  background: var(--color-muted);
+  border: 1.5px solid transparent;
   font-size: 13px;
   font-weight: 500;
   color: var(--color-fg-muted);
@@ -1284,7 +1280,7 @@ onMounted(() => {
 }
 
 .preset-chip:hover {
-  border-color: var(--glass-edge-strong);
+  background: var(--color-muted-hover);
   color: var(--color-fg);
 }
 

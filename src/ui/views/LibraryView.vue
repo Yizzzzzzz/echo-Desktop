@@ -529,14 +529,11 @@ function confirmDeletePlaylist(id: string, name: string): void {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 20px 24px;
-  border-radius: var(--radius-lg);
-  background: linear-gradient(135deg, var(--header-grad-start), var(--header-grad-end));
-  backdrop-filter: blur(var(--blur-chrome)) saturate(var(--glass-saturate));
-  -webkit-backdrop-filter: blur(var(--blur-chrome)) saturate(var(--glass-saturate));
-  border: 1px solid var(--glass-edge-strong);
-  box-shadow: var(--shadow-card);
-  color: var(--header-text);
+  padding: 20px 22px;
+  border-radius: var(--radius-md);
+  background: var(--color-card);
+  border: 1px solid var(--border);
+  color: var(--color-fg);
   flex-wrap: wrap;
 }
 
@@ -569,7 +566,7 @@ function confirmDeletePlaylist(id: string, name: string): void {
 .profile-sub {
   margin: 4px 0 0;
   font-size: 13px;
-  color: var(--header-subtext);
+  color: var(--text-secondary);
 }
 
 .profile-actions {
@@ -589,14 +586,14 @@ function confirmDeletePlaylist(id: string, name: string): void {
   flex-direction: column;
   align-items: flex-start;
   gap: 8px;
-  padding: 16px 18px;
+  padding: 15px 16px;
   text-align: left;
-  transition: transform 0.14s ease, border-color 0.14s ease;
+  transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
 }
 
 .shortcut-card:hover {
-  transform: translateY(-2px);
-  border-color: var(--accent);
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
 }
 
 .shortcut-label {
@@ -654,19 +651,19 @@ function confirmDeletePlaylist(id: string, name: string): void {
   gap: 12px;
   padding: 12px;
   cursor: pointer;
-  transition: border-color 0.14s ease, transform 0.14s ease;
+  transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
 }
 
 .pl-tile:hover {
-  border-color: var(--accent);
-  transform: translateY(-2px);
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
 }
 
 .liked-cover {
   width: 56px;
   height: 56px;
-  border-radius: 12px;
-  background: linear-gradient(135deg, #f05a7e, #d93654);
+  border-radius: 10px;
+  background: #E11D48;
   color: #ffffff;
   display: flex;
   align-items: center;

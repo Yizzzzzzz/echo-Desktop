@@ -4,8 +4,14 @@ import { enc, fields, form, json, query, request, validUrl, type Row } from './h
 import { loadJSON, saveJSON } from './store'
 
 export const listSources = () => loadJSON<SourceScript[]>('sources', [])
+const listeners = new Set<(items: SourceScript[]) => void>()
+export function onSourcesChanged(listener: (items: SourceScript[]) => void) {
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
 function save(items: SourceScript[]) {
   saveJSON('sources', items)
+  for (const listener of listeners) listener(items)
   return items
 }
 export function deleteSources(ids: string[]) {
@@ -13,7 +19,9 @@ export function deleteSources(ids: string[]) {
   return save(listSources().filter(s => !removed.has(s.id)))
 }
 export function setSourceEnabled(id: string, enabled: boolean) {
-  save(listSources().map(s => s.id === id ? { ...s, enabled, autoDisabled: false } : s))
+  const current = listSources()
+  if (!current.some(s => s.id === id)) throw Error('音源已不存在')
+  save(current.map(s => s.id === id ? { ...s, enabled, autoDisabled: false } : s))
 }
 function metadata(text: string) {
   const get = (key: string) => text.match(new RegExp('@' + key + '\\s+([^\\r\\n*]+)'))?.[1].trim() || ''
