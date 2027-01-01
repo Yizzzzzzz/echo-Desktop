@@ -1,19 +1,20 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed } from 'vue';
 import { player } from '../../core';
 import {
   appStore,
+  openTrackPlaylistModal,
   broadcastTogetherState,
   getActiveTogetherSummary,
   isAnyTogetherConnected,
   isTrackLiked,
   navigate,
+  isTrackDownloading,
   requestDownloadTrack,
   showToast,
   toggleLikeTrack,
 } from '../state/appStore';
 import {
-  formatTime,
   getPlatformColor,
   getPlatformLabel,
   isXimalayaPlatform,
@@ -22,8 +23,7 @@ import {
 import CoverImage from './CoverImage.vue';
 import Icons from './Icons.vue';
 import MoodProgressBar from './MoodProgressBar.vue';
-
-const prevVolume = ref(0.8);
+import VolumeControl from './VolumeControl.vue';
 
 const current = computed(() => player.state.current);
 const isXimalaya = computed(() => isXimalayaPlatform(current.value?.platform));
@@ -90,21 +90,6 @@ function handleSeek(sec: number): void {
   broadcastTogetherState('seek');
 }
 
-function handleVolumeInput(e: Event): void {
-  const v = Number((e.target as HTMLInputElement).value);
-  player.setVolume(v);
-  if (v > 0) prevVolume.value = v;
-}
-
-function toggleMute(): void {
-  if (player.state.volume > 0) {
-    prevVolume.value = player.state.volume;
-    player.setVolume(0);
-  } else {
-    player.setVolume(prevVolume.value > 0 ? prevVolume.value : 0.8);
-  }
-}
-
 function openNowPlaying(focusLyrics = false): void {
   if (!current.value) {
     showToast('暂无正在播放的歌曲', 'info', 2000);
@@ -123,6 +108,7 @@ function openNowPlaying(focusLyrics = false): void {
         :track="current"
         :position-sec="player.state.positionSec"
         :duration-sec="player.state.durationSec"
+        :loading="player.state.loading"
         compact
         @seek="handleSeek"
       />
@@ -187,7 +173,7 @@ function openNowPlaying(focusLyrics = false): void {
         </button>
       </div>
 
-      <!-- 中部：播放控制与时间 -->
+      <!-- 中部：播放控制 -->
       <div class="bar-center">
         <div class="transport-row">
           <button
@@ -235,25 +221,11 @@ function openNowPlaying(focusLyrics = false): void {
             <Icons name="next" :size="18" />
           </button>
 
-          <button
-            type="button"
-            class="btn-icon"
-            :class="{ active: appStore.nowPlayingOpen }"
-            :disabled="!current"
-            title="逐字歌词舞台 (L)"
-            aria-label="打开逐字歌词舞台"
-            @click="openNowPlaying(true)"
-          >
-            <Icons name="lyrics" :size="17" />
-          </button>
-        </div>
-
-        <div class="time-readout tabular">
-          {{ formatTime(player.state.positionSec) }} / {{ formatTime(player.state.durationSec) }}
+          <VolumeControl v-if="!appStore.nowPlayingOpen || !current" />
         </div>
       </div>
 
-      <!-- 右侧：一起听、加歌单、下载、音量、队列 -->
+      <!-- 右侧：一起听、加歌单、下载、歌词、队列 -->
       <div class="bar-right">
         <button
           v-if="isAnyTogetherConnected()"
@@ -271,7 +243,7 @@ function openNowPlaying(focusLyrics = false): void {
           :disabled="!current"
           title="添加到本地歌单"
           aria-label="添加到本地歌单"
-          @click="current && (appStore.addToPlaylistTracks = [current])"
+          @click="current && openTrackPlaylistModal(current)"
         >
           <Icons name="playlist-add" :size="17" />
         </button>
@@ -280,7 +252,7 @@ function openNowPlaying(focusLyrics = false): void {
           v-if="!isXimalaya"
           type="button"
           class="btn-icon"
-          :disabled="!current"
+          :disabled="!current || isTrackDownloading(current)"
           title="下载当前曲目"
           aria-label="下载当前曲目"
           @click="current && requestDownloadTrack(current)"
@@ -298,28 +270,17 @@ function openNowPlaying(focusLyrics = false): void {
           <Icons name="ban" :size="16" />
         </button>
 
-        <div class="volume-box">
-          <button
-            type="button"
-            class="btn-icon"
-            :title="player.state.volume === 0 ? '恢复音量' : '静音'"
-            :aria-label="player.state.volume === 0 ? '恢复音量' : '静音'"
-            @click="toggleMute"
-          >
-            <Icons :name="player.state.volume === 0 ? 'volume-mute' : 'volume'" :size="17" />
-          </button>
-          <input
-            type="range"
-            min="0"
-            max="1"
-            step="0.01"
-            :value="player.state.volume"
-            class="volume-slider"
-            :style="{ '--vol-pct': `${Math.round(player.state.volume * 100)}%` }"
-            aria-label="音量"
-            @input="handleVolumeInput"
-          />
-        </div>
+        <button
+          type="button"
+          class="btn-icon"
+          :class="{ active: appStore.nowPlayingOpen }"
+          :disabled="!current"
+          title="逐字歌词舞台 (L)"
+          aria-label="打开逐字歌词舞台"
+          @click="openNowPlaying(true)"
+        >
+          <Icons name="lyrics" :size="17" />
+        </button>
 
         <button
           type="button"
@@ -352,7 +313,7 @@ function openNowPlaying(focusLyrics = false): void {
 
 .bar-progress-wrap {
   position: absolute;
-  top: -6px;
+  top: -12px;
   left: 0;
   right: 0;
   padding: 0 2px;
@@ -480,12 +441,6 @@ function openNowPlaying(focusLyrics = false): void {
   background: var(--color-accent-hover);
 }
 
-.time-readout {
-  font-size: 11px;
-  color: var(--color-fg-muted);
-  line-height: 1.2;
-}
-
 .bar-right {
   display: flex;
   align-items: center;
@@ -498,45 +453,10 @@ function openNowPlaying(focusLyrics = false): void {
   margin-right: 4px;
 }
 
-.volume-box {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  margin: 0 2px;
-}
-
-.volume-slider {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 78px;
-  height: 4px;
-  border-radius: 99px;
-  background: linear-gradient(
-    90deg,
-    var(--accent) 0%,
-    var(--accent) var(--vol-pct, 80%),
-    var(--color-muted-hover) var(--vol-pct, 80%),
-    var(--color-muted-hover) 100%
-  );
-  cursor: pointer;
-}
-
-.volume-slider::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-  background: var(--color-fg);
-  border: 2px solid var(--accent);
-}
-
 @media (max-width: 960px) {
   .bar-body {
     grid-template-columns: minmax(140px, 1fr) auto auto;
     padding: 6px 12px 4px;
-  }
-  .volume-slider {
-    display: none;
   }
 }
 </style>

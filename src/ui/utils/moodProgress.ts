@@ -148,3 +148,23 @@ export function buildMoodProgressPreview(
     isPlaceholder: true,
   };
 }
+
+// 对照 ChorusSwell 的平滑轮廓，次高潮高度减半，峰顶上下各抬高 3.2px。
+// 只在曲目预览变化时构建，播放时仅移动颜色分界。
+export function swellContour(spans: ChorusSpanPlaceholder[]): string {
+  const points = [{ x: 0, lift: 0 }];
+  for (const span of [...spans].sort((a, b) => a.startFrac - b.startFrac)) {
+    for (let i = -16; i <= 16; i++) {
+      const t = Math.abs(i) / 16;
+      const edge = i < 0 ? span.startFrac : span.endFrac;
+      const x = span.peakFrac + (edge - span.peakFrac) * t;
+      const lift = (1 - t * t * (3 - 2 * t)) * (span.isPrimary ? 3.2 : 1.6);
+      points.push({ x, lift });
+    }
+  }
+  points.push({ x: 1, lift: 0 });
+  const upper = points.map(({ x, lift }) => `${(100 * x).toFixed(3)}% ${(3.2 - lift).toFixed(2)}px`);
+  const lower = points.reverse().map(({ x, lift }) =>
+    `${(100 * x).toFixed(3)}% calc(100% - ${(3.2 - lift).toFixed(2)}px)`);
+  return `polygon(${[...upper, ...lower].join(',')})`;
+}

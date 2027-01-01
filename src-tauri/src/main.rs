@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod network;
+mod desktop;
 mod downloads;
 mod discovery;
 mod netease;
@@ -126,17 +127,14 @@ fn main() {
 
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.show();
-            let _ = window.unminimize();
-            let _ = window.set_focus();
-        }
+        desktop::show_main(app);
     }));
 
     builder
+        .setup(desktop::setup)
         .manage(Relay {streams: Streams::default(),port: OnceCell::new()})
         .manage(downloads::Transfers::default())
-        .invoke_handler(tauri::generate_handler![network::http_request,downloads::download_file,
+        .invoke_handler(tauri::generate_handler![desktop::close_main, desktop::open_update, network::http_request,downloads::download_file,
             downloads::cancel_download, downloads::open_download_directory, open_download,
             discovery::discover_lan, netease::netease_device, open_lan_stream, open_stream, release_stream])
         .run(tauri::generate_context!())

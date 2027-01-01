@@ -6,6 +6,8 @@
  * - 保留所有既有功能，尊重 reduced-motion
  */
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue';
+import { invoke } from '@tauri-apps/api/core';
+import { checkUpdate, currentVersion, type PcUpdate } from '../../core/updates';
 import type { HomeGroup, PlatformId, SourceScript } from '../../core';
 import {
   appStore,
@@ -84,13 +86,13 @@ const selectedSourceIds = ref<Set<string>>(new Set());
 const avatarFailedMap = reactive<Record<string, boolean>>({});
 const activeOrderGroup = ref<HomeGroup>('major');
 
-const HOME_ORDER_GROUPS: { id: HomeGroup; label: string; desc: string }[] = [
-  { id: 'major', label: '国内首页主栏目', desc: '调整首页五大板块的上下展示顺序' },
-  { id: 'radar', label: '私人雷达分组', desc: '调整私人雷达、雷达歌单、每日推荐、私人 FM 顺序' },
-  { id: 'trending', label: '热力与榜单标签', desc: '调整热力飙升、推荐新歌、热歌榜、新歌榜顺序' },
-  { id: 'recommended', label: '推荐歌单标签', desc: '调整为你推荐、每日推荐歌单、精品/热门/ACG 歌单顺序' },
-  { id: 'international', label: '国际首页主栏目', desc: '调整 YouTube 国际首页的焦点、继续播放与推荐流顺序' },
-  { id: 'feed', label: '国际推荐流类型', desc: '调整国际首页中单曲、歌单、专辑、歌手卡片的优先顺序' },
+const HOME_ORDER_GROUPS: { id: HomeGroup; label: string }[] = [
+  { id: 'major', label: '国内首页主栏目' },
+  { id: 'radar', label: '私人雷达分组' },
+  { id: 'trending', label: '热力与榜单标签' },
+  { id: 'recommended', label: '推荐歌单标签' },
+  { id: 'international', label: '国际首页主栏目' },
+  { id: 'feed', label: '国际推荐流类型' },
 ];
 
 const HOME_SECTION_LABELS: Record<string, string> = {
@@ -121,9 +123,6 @@ const HOME_SECTION_LABELS: Record<string, string> = {
 };
 
 const currentOrderItems = computed(() => appStore.homeOrders[activeOrderGroup.value] ?? []);
-const currentOrderGroupMeta = computed(
-  () => HOME_ORDER_GROUPS.find((g) => g.id === activeOrderGroup.value) ?? HOME_ORDER_GROUPS[0],
-);
 
 function toggleGroup(id: SettingGroupId): void {
   expandedGroups[id] = !expandedGroups[id];
@@ -164,6 +163,38 @@ watch(
 
 const qrPlatforms = computed(() => getQrLoginPlatforms());
 const tauriEnv = computed(() => isTauriRuntime());
+const closeOptions = [
+  { id: 'exit', label: '直接退出' },
+  { id: 'tray', label: '最小化到托盘' },
+  { id: 'ask', label: '每次询问' },
+] as const;
+const checking = ref(false);
+const updateStatus = ref('');
+const available = ref<PcUpdate | null>(null);
+
+async function checkVersion() {
+  checking.value = true;
+  available.value = null;
+  updateStatus.value = '检查中…';
+  try {
+    available.value = await checkUpdate();
+    updateStatus.value = available.value ? `发现新版 ${available.value.version}` : '已是最新版本';
+  } catch (error) {
+    updateStatus.value = `检查失败：${error instanceof Error ? error.message : error}`;
+  } finally {
+    checking.value = false;
+  }
+}
+
+async function downloadUpdate(url: string) {
+  try {
+    if (tauriEnv.value) await invoke('open_update', { url });
+    else window.open(url, '_blank', 'noopener,noreferrer');
+  } catch (error) {
+    showToast(`打开下载链接失败：${error}`, 'error');
+  }
+}
+
 const enabledSourcesCount = computed(() => appStore.sources.filter((s) => s.enabled).length);
 const loggedInCount = computed(
   () => qrPlatforms.value.filter((p) => Boolean(appStore.accounts[p.id]?.cookie)).length,
@@ -384,7 +415,6 @@ onMounted(() => {
     <header class="settings-head">
       <div>
         <h1>设置</h1>
-        <p class="page-sub">管理平台账号、自定义音源、外观主题与播放体验</p>
       </div>
       <div class="settings-search">
         <Icons name="search" :size="15" />
@@ -433,7 +463,7 @@ onMounted(() => {
         <div class="group-header-text">
           <h2>第三方平台登录</h2>
           <p class="section-desc">
-            已连接 {{ loggedInCount }} / {{ qrPlatforms.length }} 个平台 · 支持扫码登录与 Cookie 手动导入
+            已连接 {{ loggedInCount }} / {{ qrPlatforms.length }} 个平台
           </p>
         </div>
         <span class="group-chevron" :class="{ rotated: !isGroupExpanded('accounts') }">
@@ -554,7 +584,7 @@ onMounted(() => {
         <div class="group-header-text">
           <h2>自定义音源</h2>
           <p class="section-desc">
-            已启用 {{ enabledSourcesCount }} / 共 {{ appStore.sources.length }} 个音源 · LX 脚本执行、一键探活与默认源恢复
+            已启用 {{ enabledSourcesCount }} / 共 {{ appStore.sources.length }} 个音源 · 请仅导入可信的 LX 脚本
           </p>
         </div>
         <span class="group-chevron" :class="{ rotated: !isGroupExpanded('sources') }">
@@ -642,9 +672,9 @@ onMounted(() => {
 
             <div class="gd-banner card-subtle">
               <div>
-                <strong>GD音乐台兜底源 · 内置</strong>
+                <strong>GD 音乐台</strong>
                 <p class="section-desc">
-                  播放竞速（直链 / 自定义源 / 跨平台并行）无结果时自动触发兜底，失败自动探活重试。
+                  其他音源无法播放时自动尝试。
                 </p>
               </div>
               <span class="badge badge-accent">内置兜底</span>
@@ -717,7 +747,7 @@ onMounted(() => {
             </div>
 
             <div v-else class="empty-sources card-subtle">
-              <p>暂无自定义音源，可点击「恢复默认音源」动态拉取默认源，或自行粘贴/链接导入脚本。</p>
+              <p>暂无自定义音源</p>
               <button
                 type="button"
                 class="btn btn-primary btn-sm"
@@ -734,7 +764,7 @@ onMounted(() => {
 
     <!-- 3. 外观与主题 -->
     <section
-      v-if="matchesSection(['主题', '外观', '午夜', 'OLED', '深色', '浅色', '封面取色', '强调色', '情绪进度条', '高潮', '动效', '减少动态'])"
+      v-if="matchesSection(['主题', '跟随系统', '外观', '午夜', 'OLED', '深色', '浅色', '封面取色', '强调色', '情绪进度条', '高潮', '动效', '减少动态'])"
       id="settings-appearance"
       class="card group-card"
       style="--stagger: 2"
@@ -750,7 +780,6 @@ onMounted(() => {
         </span>
         <div class="group-header-text">
           <h2>外观与主题</h2>
-          <p class="section-desc">纯色主题方案、明暗模式、强调色预设与动效偏好</p>
         </div>
         <span class="group-chevron" :class="{ rotated: !isGroupExpanded('appearance') }">
           <Icons name="chevron-down" :size="16" />
@@ -762,7 +791,6 @@ onMounted(() => {
           <div class="group-body">
             <div class="glass-theme-block">
               <div class="setting-label">桌面主题</div>
-              <div class="setting-hint">支持午夜深色、极夜纯黑与晨曦浅色三种纯色简洁视觉方案</div>
               <div class="theme-cards">
                 <button
                   v-for="t in GLASS_THEMES"
@@ -776,15 +804,13 @@ onMounted(() => {
                     <span v-for="(sw, idx) in t.swatches" :key="idx" :style="{ background: sw }" />
                   </div>
                   <div class="theme-card-name">{{ t.name }}</div>
-                  <div class="theme-card-desc">{{ t.desc }}</div>
                 </button>
               </div>
             </div>
 
             <div class="setting-row">
               <div>
-                <div class="setting-label">跟随系统明暗</div>
-                <div class="setting-hint">可切换为跟随操作系统深浅色模式或固定当前主题</div>
+                <div class="setting-label">明暗模式</div>
               </div>
               <div class="segmented">
                 <button
@@ -825,9 +851,6 @@ onMounted(() => {
             <div class="setting-row">
               <div>
                 <div class="setting-label">封面取色（仅作强调色）</div>
-                <div class="setting-hint">
-                  从当前播放专辑封面提取主色作为播放按钮与高亮强调色，背景保持纯色
-                </div>
               </div>
               <div class="inline-right">
                 <span
@@ -852,9 +875,6 @@ onMounted(() => {
             <div class="setting-row">
               <div>
                 <div class="setting-label">情绪进度条与高潮标记（占位预览）</div>
-                <div class="setting-hint">
-                  在底部播放栏与播放页展示情绪色带与可点击跳转的高潮鼓起段
-                </div>
               </div>
               <button
                 type="button"
@@ -870,10 +890,7 @@ onMounted(() => {
 
             <div class="setting-row">
               <div>
-                <div class="setting-label">减少动态效果（Reduced Motion）</div>
-                <div class="setting-hint">
-                  关闭界面过渡动画与逐字扫光动效（同时自动尊重系统 prefers-reduced-motion 设置）
-                </div>
+                <div class="setting-label">减少动态效果</div>
               </div>
               <button
                 type="button"
@@ -909,7 +926,6 @@ onMounted(() => {
         </span>
         <div class="group-header-text">
           <h2>播放与歌词</h2>
-          <p class="section-desc">目标音质、逐字歌词与喜马拉雅断点续播</p>
         </div>
         <span class="group-chevron" :class="{ rotated: !isGroupExpanded('playback') }">
           <Icons name="chevron-down" :size="16" />
@@ -922,9 +938,7 @@ onMounted(() => {
             <div class="setting-row wrap">
               <div>
                 <div class="setting-label">音源检测目标音质</div>
-                <div class="setting-hint">
-                  当前播放与下载引擎固定优先请求 320kbps，此项仅用于沉浸页手动检测音源时指定探测档位
-                </div>
+                <div class="setting-hint">仅用于手动检测，不影响播放和下载。</div>
               </div>
               <div class="quality-row">
                 <button
@@ -944,7 +958,6 @@ onMounted(() => {
             <div class="setting-row">
               <div>
                 <div class="setting-label">优先使用逐字歌词</div>
-                <div class="setting-hint">存在逐词时间轴（如 QQ 音乐 QRC）时启用平滑逐字高亮</div>
               </div>
               <button
                 type="button"
@@ -959,9 +972,6 @@ onMounted(() => {
             <div class="setting-row">
               <div>
                 <div class="setting-label">喜马拉雅断点续播</div>
-                <div class="setting-hint">
-                  自动记住喜马拉雅节目播放进度，下次点击直接续播（不缓存音频文件）
-                </div>
               </div>
               <div class="inline-right">
                 <button type="button" class="btn btn-ghost btn-sm" @click="clearXimalayaResumes">
@@ -1000,7 +1010,6 @@ onMounted(() => {
         </span>
         <div class="group-header-text">
           <h2>首页栏目排序</h2>
-          <p class="section-desc">自定义国内首页与 YouTube 国际首页各板块展示顺序</p>
         </div>
         <span class="group-chevron" :class="{ rotated: !isGroupExpanded('home-order') }">
           <Icons name="chevron-down" :size="16" />
@@ -1034,7 +1043,6 @@ onMounted(() => {
               </button>
             </div>
 
-            <p class="section-desc">{{ currentOrderGroupMeta.desc }}</p>
 
             <div class="order-list">
               <div
@@ -1080,7 +1088,7 @@ onMounted(() => {
 
     <!-- 6. 数据与运行环境 -->
     <section
-      v-if="matchesSection(['数据', '备份', '搜索历史', '环境', 'Tauri', '预览', '关于'])"
+      v-if="matchesSection(['更新', '版本', '关闭', '托盘', '退出', '数据', '备份', '搜索历史', '环境', 'Tauri', '预览', '关于'])"
       id="settings-system"
       class="card group-card"
       style="--stagger: 5"
@@ -1096,7 +1104,6 @@ onMounted(() => {
         </span>
         <div class="group-header-text">
           <h2>数据与运行环境</h2>
-          <p class="section-desc">备份本地歌单、清理历史记录与运行环境信息</p>
         </div>
         <span class="group-chevron" :class="{ rotated: !isGroupExpanded('system') }">
           <Icons name="chevron-down" :size="16" />
@@ -1106,16 +1113,44 @@ onMounted(() => {
       <div class="group-collapse" :data-expanded="isGroupExpanded('system')">
         <div class="group-collapse-inner">
           <div class="group-body">
+            <div class="setting-row wrap">
+              <div>
+                <div class="setting-label">当前版本 {{ currentVersion }}</div>
+                <div class="setting-hint" role="status">{{ updateStatus || '从三丰云检查桌面版更新。' }}</div>
+              </div>
+              <div class="inline-right">
+                <button class="btn btn-outline btn-sm" :disabled="checking" @click="checkVersion">
+                  {{ checking ? '检查中…' : '检查更新' }}
+                </button>
+                <button v-if="available" class="btn btn-primary btn-sm" @click="downloadUpdate(available.downloadUrl)">
+                  下载安装包
+                </button>
+              </div>
+            </div>
+            <div v-if="available" class="setting-hint release-notes">
+              <time :datetime="available.publishedAt">{{ available.publishedAt }}</time>
+              <div>{{ available.notes }}</div>
+              <div v-if="available.sha256">SHA-256 {{ available.sha256 }}</div>
+            </div>
+
+            <div v-if="tauriEnv" class="setting-row wrap">
+              <div>
+                <div class="setting-label">关闭窗口时</div>
+                <div class="setting-hint">最小化到托盘后继续播放。</div>
+              </div>
+              <div class="segmented">
+                <button v-for="option in closeOptions" :key="option.id" class="seg-btn"
+                  :class="{ active: appStore.settings.closeMode === option.id }"
+                  :aria-pressed="appStore.settings.closeMode === option.id"
+                  @click="updateSettings('closeMode', option.id)">
+                  {{ option.label }}
+                </button>
+              </div>
+            </div>
+
             <div class="setting-row">
               <div>
                 <div class="setting-label">当前运行环境</div>
-                <div class="setting-hint">
-                  {{
-                    tauriEnv
-                      ? 'Tauri 2 桌面客户端环境，支持原生文件下载与完整网络请求能力。'
-                      : '当前处于浏览器网页预览模式，原生文件系统下载与跨域请求会按降级模式运行。'
-                  }}
-                </div>
               </div>
               <span class="badge" :class="tauriEnv ? 'badge-success' : 'badge-warning'">
                 {{ tauriEnv ? 'Tauri 桌面端' : '网页预览模式' }}
@@ -1125,9 +1160,6 @@ onMounted(() => {
             <div class="setting-row">
               <div>
                 <div class="setting-label">本地歌单与历史数据</div>
-                <div class="setting-hint">
-                  导出本地歌单、我喜欢、收藏与固定歌单为 JSON 文件，或清理顶栏搜索历史
-                </div>
               </div>
               <div class="inline-right">
                 <button type="button" class="btn btn-outline btn-sm" @click="exportLocalPlaylistsBackup">
@@ -1532,12 +1564,6 @@ onMounted(() => {
   color: var(--color-fg);
 }
 
-.theme-card-desc {
-  font-size: 11.5px;
-  color: var(--color-fg-muted);
-  margin-top: 3px;
-  line-height: 1.45;
-}
 
 .accounts-grid {
   display: grid;
@@ -1825,6 +1851,12 @@ onMounted(() => {
   font-size: 12.5px;
   color: var(--text-secondary);
   margin-top: 2px;
+}
+
+.release-notes {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 
 .inline-right {

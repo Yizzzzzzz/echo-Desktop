@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-echo-desktop"
+description = "Apply the main window close choice and open HTTPS update downloads."
+commands.allow = ["close_main", "open_update"]

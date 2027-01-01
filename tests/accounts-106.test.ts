@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { getAccounts, playlistTracks, refreshAccountProfile, refreshMissingAccountProfiles, removeAccount,
+import { neteaseSavedAlbums, getAccounts, playlistTracks, refreshAccountProfile, refreshMissingAccountProfiles, removeAccount,
   saveAccount, saveJSON, startQrLogin, syncAccountPlaylists, isAccountPlaylistFavorite,
   setLocalPlaylistFavorite, isLocalPlaylistFavorite, type PlatformId } from '../src/core'
 import { parseQrBodyCookies } from '../src/core/login'
@@ -386,4 +386,14 @@ test('Kugou profile refresh falls back to /v2/get_my_info when /v3/get_my_info r
   })
   const acc = await refreshAccountProfile('kugou')
   expect(acc).toMatchObject({ nickname: '酷狗用户', avatar: 'https://img/400/u.jpg' })
+})
+
+test('Netease saved albums use the mobile resource list and preserve album detail IDs', async () => {
+  save('netease', 'MUSIC_U=test')
+  const dataInfo = { picUrl: 'https://example.com/a.jpg', data: { id: 42, name: '唱片', size: 8 } }
+  reply({ code: 200, profile: { userId: 123 } },
+    { code: 200, data: { mainCollectInfo: { mineAllTabDto: { dataList: [{ dataInfo }] } } } })
+  expect(await neteaseSavedAlbums()).toMatchObject([{ id: '42', title: '唱片', cover: dataInfo.picUrl, trackCount: 8 }])
+  expect(url(1).pathname).toBe('/eapi/mine/rn/resource/list')
+  expect(headers(1).get('Cookie')).toContain('MUSIC_U=test')
 })

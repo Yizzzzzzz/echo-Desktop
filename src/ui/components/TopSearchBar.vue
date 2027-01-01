@@ -33,7 +33,7 @@ import {
   playTrackList,
   pushSearchHistory,
   removeSearchHistoryItem,
-  requestDownloadTrack,
+  resolveEffectiveGlassTheme,
   searchInputRef,
   setSearchInputEl,
   showToast,
@@ -51,6 +51,7 @@ import {
   toChineseError,
 } from '../utils/format';
 import CoverImage from './CoverImage.vue';
+import TrackMenu from './TrackMenu.vue';
 import Icons from './Icons.vue';
 import WindowControls from './WindowControls.vue';
 
@@ -347,7 +348,7 @@ function cycleThemeQuick(): void {
     oled: '极夜纯黑',
     light: '晨曦浅色',
   };
-  const idx = order.indexOf(appStore.settings.glassTheme);
+  const idx = order.indexOf(resolveEffectiveGlassTheme());
   const next = order[(idx + 1) % order.length];
   updateSettings('glassTheme', next);
   showToast(`已切换至「${labels[next]}」主题`, 'info', 1800);
@@ -657,41 +658,13 @@ onBeforeUnmount(() => {
                     <button
                       type="button"
                       class="btn-icon"
-                      title="添加到歌单"
-                      aria-label="添加到歌单"
-                      @click="appStore.addToPlaylistTracks = [track]"
-                    >
-                      <Icons name="playlist-add" :size="15" />
-                    </button>
-                    <button
-                      type="button"
-                      class="btn-icon"
                       title="加入播放队列"
                       aria-label="加入播放队列"
                       @click="enqueueTrack(track)"
                     >
                       <Icons name="queue" :size="15" />
                     </button>
-                    <button
-                      v-if="!isXimalayaPlatform(track.platform)"
-                      type="button"
-                      class="btn-icon"
-                      title="下载到本地"
-                      aria-label="下载到本地"
-                      @click="requestDownloadTrack(track)"
-                    >
-                      <Icons name="download" :size="15" />
-                    </button>
-                    <button
-                      v-else
-                      type="button"
-                      class="btn-icon is-restricted"
-                      disabled
-                      title="喜马拉雅源因版权限制禁止下载"
-                      aria-label="喜马拉雅源因版权限制禁止下载"
-                    >
-                      <Icons name="ban" :size="15" />
-                    </button>
+                    <TrackMenu :track="track" />
                   </div>
                 </div>
 

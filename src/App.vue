@@ -11,6 +11,7 @@ import {
 } from './ui/state/appStore';
 import { toChineseError } from './ui/utils/format';
 import AddToPlaylistModal from './ui/components/AddToPlaylistModal.vue';
+import DesktopClose from './ui/components/DesktopClose.vue';
 import BiliPartsModal from './ui/components/BiliPartsModal.vue';
 import NowPlayingOverlay from './ui/components/NowPlayingOverlay.vue';
 import PlayerBar from './ui/components/PlayerBar.vue';
@@ -23,6 +24,7 @@ import AlbumView from './ui/views/AlbumView.vue';
 import CreatorView from './ui/views/CreatorView.vue';
 import DiscoverView from './ui/views/DiscoverView.vue';
 import HomeView from './ui/views/HomeView.vue';
+import DownloadsView from './ui/views/DownloadsView.vue';
 import LibraryView from './ui/views/LibraryView.vue';
 import ListenTogetherView from './ui/views/ListenTogetherView.vue';
 import PlaylistView from './ui/views/PlaylistView.vue';
@@ -63,10 +65,11 @@ function handleGlobalShortcuts(e: KeyboardEvent): void {
     if (appStore.qrModalPlatform) {
       appStore.qrModalForceRescan = false;
       appStore.qrModalPlatform = null;
-    } else if (appStore.biliPartsModal) {
-      appStore.biliPartsModal = null;
     } else if (appStore.addToPlaylistTracks) {
       appStore.addToPlaylistTracks = null;
+      appStore.onAddedToLiked = null;
+    } else if (appStore.biliPartsModal) {
+      appStore.biliPartsModal = null;
     } else if (appStore.createPlaylistModalOpen) {
       appStore.createPlaylistModalOpen = false;
     } else if (appStore.queueOpen) {
@@ -96,11 +99,16 @@ function handleGlobalShortcuts(e: KeyboardEvent): void {
   if (e.code === 'Space' && targetEl?.closest('button, a, [role="slider"]')) return;
   if (e.code === 'Space' && player.state.current) {
     e.preventDefault();
-    void player
-      .toggle()
-      .then(() => broadcastTogetherState(player.state.playing ? 'play' : 'pause'))
-      .catch((err) => showToast(`播放控制失败：${toChineseError(err)}`, 'error'));
+    togglePlayback();
   }
+}
+
+function togglePlayback(): void {
+  if (!player.state.current) return;
+  void player
+    .toggle()
+    .then(() => broadcastTogetherState(player.state.playing ? 'play' : 'pause'))
+    .catch((err) => showToast(`播放控制失败：${toChineseError(err)}`, 'error'));
 }
 
 onMounted(() => {
@@ -138,6 +146,7 @@ onBeforeUnmount(() => {
           <DiscoverView v-else-if="route.name === 'discover'" />
           <CreatorView v-else-if="route.name === 'creator'" />
           <AlbumView v-else-if="route.name === 'album'" />
+          <DownloadsView v-else-if="route.name === 'downloads'" />
           <LibraryView v-else-if="route.name === 'library'" />
           <PlaylistView
             v-else-if="
@@ -168,6 +177,7 @@ onBeforeUnmount(() => {
     <BiliPartsModal />
 
     <!-- 全局中文提示条 -->
+    <DesktopClose @toggle="togglePlayback" />
     <ToastHost />
   </div>
 </template>

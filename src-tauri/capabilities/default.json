@@ -5,6 +5,9 @@
   "windows": ["main"],
   "permissions": [
     "allow-echo-media",
+    "allow-echo-desktop",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
     "core:window:allow-minimize",
     "core:window:allow-toggle-maximize",
     "core:window:allow-is-maximized",

@@ -15,6 +15,7 @@ import {
   getActiveTogetherSummary,
   getPrimaryLoggedInAccount,
   isAnyTogetherConnected,
+  isPlatformLikedPlaylist,
   navigate,
   openAccountQrModal,
   refreshAllLoggedInProfiles,
@@ -22,14 +23,29 @@ import {
   unpinPlaylist,
   updateSettings,
 } from '../state/appStore';
+import { buildCompactPlaylistEntries } from '../utils/compactPlaylists';
 import { getPlatformColor, getPlatformLabel, getQrLoginPlatforms } from '../utils/format';
 import CoverImage from './CoverImage.vue';
 import Icons from './Icons.vue';
+
+const RAIL_ICON_SIZE = 19;
+const RAIL_COVER_SIZE = 30;
+const RAIL_COVER_RADIUS = 7;
 
 const route = computed(() => currentRoute());
 const collapsed = computed(() => appStore.settings.sidebarCollapsed);
 const playlistsExpanded = computed(() => appStore.settings.playlistsExpanded);
 const playlistTab = computed(() => appStore.settings.sidebarPlaylistTab);
+
+const compactPlaylists = computed(() =>
+  buildCompactPlaylistEntries(
+    appStore.pinnedPlaylists,
+    appStore.localPlaylists,
+    appStore.favoritePlaylists,
+  ),
+);
+
+const hasCompactPlaylists = computed(() => compactPlaylists.value.length > 0);
 
 const inlineCreateOpen = ref(false);
 const inlinePlaylistName = ref('');
@@ -183,79 +199,139 @@ onBeforeUnmount(() => {
 
     <!-- 中部导航区：收起态图标轨 + 展开态主导航、喜欢与固定、本地歌单 -->
     <div class="rail-middle">
-      <!-- 收起态顶部快捷导航：首页、探索、我的音乐、分隔线、我喜欢、本地和下载、+（新建歌单） -->
+      <!-- 收起态顶部快捷导航：首页、探索、我的音乐、分隔线、我喜欢、本地和下载、分隔线、+（新建歌单）、歌单封面纵向滚动区 -->
       <nav
         class="rail-compact-nav"
         aria-label="收起态快捷导航"
         :aria-hidden="!collapsed"
         :inert="!collapsed || undefined"
       >
-        <button
-          type="button"
-          class="rail-compact-btn"
-          :aria-current="route.name === 'home' ? 'page' : undefined"
-          title="首页"
-          aria-label="首页"
-          @click="navigate({ name: 'home' })"
-        >
-          <Icons name="home" :size="19" />
-        </button>
+        <div class="rail-compact-fixed">
+          <button
+            type="button"
+            class="rail-compact-btn"
+            :aria-current="route.name === 'home' ? 'page' : undefined"
+            title="首页"
+            aria-label="首页"
+            @click="navigate({ name: 'home' })"
+          >
+            <Icons name="home" :size="RAIL_ICON_SIZE" />
+          </button>
 
-        <button
-          type="button"
-          class="rail-compact-btn"
-          :aria-current="route.name === 'discover' ? 'page' : undefined"
-          title="探索"
-          aria-label="探索"
-          @click="navigate({ name: 'discover', tab: 'square' })"
-        >
-          <Icons name="compass" :size="19" />
-        </button>
+          <button
+            type="button"
+            class="rail-compact-btn"
+            :aria-current="route.name === 'discover' ? 'page' : undefined"
+            title="探索"
+            aria-label="探索"
+            @click="navigate({ name: 'discover', tab: 'square' })"
+          >
+            <Icons name="compass" :size="RAIL_ICON_SIZE" />
+          </button>
 
-        <button
-          type="button"
-          class="rail-compact-btn"
-          :aria-current="route.name === 'library' && route.tab !== 'downloads' ? 'page' : undefined"
-          title="我的音乐"
-          aria-label="我的音乐"
-          @click="navigate({ name: 'library' })"
-        >
-          <Icons name="library" :size="19" />
-        </button>
+          <button
+            type="button"
+            class="rail-compact-btn"
+            :aria-current="route.name === 'library' ? 'page' : undefined"
+            title="我的音乐"
+            aria-label="我的音乐"
+            @click="navigate({ name: 'library' })"
+          >
+            <Icons name="library" :size="RAIL_ICON_SIZE" />
+          </button>
 
-        <div class="rail-compact-divider" aria-hidden="true" />
+          <div class="rail-compact-divider" aria-hidden="true" />
 
-        <button
-          type="button"
-          class="rail-compact-btn"
-          :aria-current="route.name === 'liked' ? 'page' : undefined"
-          title="我喜欢"
-          aria-label="我喜欢"
-          @click="navigate({ name: 'liked' })"
-        >
-          <Icons name="heart" :size="19" />
-        </button>
+          <button
+            type="button"
+            class="rail-compact-btn"
+            :aria-current="route.name === 'liked' ? 'page' : undefined"
+            title="我喜欢"
+            aria-label="我喜欢"
+            @click="navigate({ name: 'liked' })"
+          >
+            <Icons name="heart-filled" style="color: #e11d48" :size="RAIL_ICON_SIZE" />
+          </button>
 
-        <button
-          type="button"
-          class="rail-compact-btn"
-          :aria-current="route.name === 'library' && route.tab === 'downloads' ? 'page' : undefined"
-          title="本地和下载"
-          aria-label="本地和下载"
-          @click="navigate({ name: 'library', tab: 'downloads' })"
-        >
-          <Icons name="download" :size="19" />
-        </button>
+          <button
+            type="button"
+            class="rail-compact-btn"
+            :aria-current="route.name === 'downloads' ? 'page' : undefined"
+            title="本地和下载"
+            aria-label="本地和下载"
+            @click="navigate({ name: 'downloads' })"
+          >
+            <Icons name="download" :size="RAIL_ICON_SIZE" />
+          </button>
 
-        <button
-          type="button"
-          class="rail-compact-btn"
-          title="新建歌单"
-          aria-label="新建歌单"
-          @click="openCreatePlaylistFromCollapsed"
+          <div class="rail-compact-divider" aria-hidden="true" />
+
+          <button
+            type="button"
+            class="rail-compact-btn"
+            title="新建歌单"
+            aria-label="新建歌单"
+            @click="openCreatePlaylistFromCollapsed"
+          >
+            <Icons name="plus" :size="RAIL_ICON_SIZE" />
+          </button>
+        </div>
+
+        <div
+          v-if="hasCompactPlaylists"
+          class="rail-compact-playlists"
+          aria-label="歌单快捷列表"
         >
-          <Icons name="plus" :size="19" />
-        </button>
+          <template v-for="entry in compactPlaylists" :key="entry.key">
+            <button
+              v-if="entry.kind === 'local'"
+              type="button"
+              class="rail-compact-btn rail-compact-pl-btn"
+              :title="entry.playlist.name"
+              :aria-label="entry.playlist.name"
+              :aria-current="
+                route.name === 'playlist' && route.playlistId === entry.playlist.id
+                  ? 'page'
+                  : undefined
+              "
+              @click="navigate({ name: 'playlist', playlistId: entry.playlist.id })"
+            >
+              <span class="rail-compact-pl-thumb" aria-hidden="true">
+                <CoverImage
+                  :src="entry.playlist.tracks[0]?.cover"
+                  :alt="entry.playlist.name"
+                  :size="RAIL_COVER_SIZE"
+                  :radius="RAIL_COVER_RADIUS"
+                />
+              </span>
+            </button>
+
+            <button
+              v-else
+              type="button"
+              class="rail-compact-btn rail-compact-pl-btn"
+              :title="`${entry.playlist.title} · ${getPlatformLabel(entry.playlist.platform)}`"
+              :aria-label="`${entry.playlist.title} · ${getPlatformLabel(entry.playlist.platform)}`"
+              :aria-current="
+                route.name === 'remote-playlist' &&
+                route.playlist.id === entry.playlist.id &&
+                route.playlist.platform === entry.playlist.platform
+                  ? 'page'
+                  : undefined
+              "
+              @click="navigate({ name: 'remote-playlist', playlist: entry.playlist })"
+            >
+              <span class="rail-compact-pl-thumb" aria-hidden="true">
+                <CoverImage
+                  :src="entry.playlist.cover"
+                  :alt="entry.playlist.title"
+                  :size="RAIL_COVER_SIZE"
+                  :radius="RAIL_COVER_RADIUS"
+                />
+              </span>
+            </button>
+          </template>
+        </div>
       </nav>
 
       <!-- 展开态导航与可折叠歌单区 -->
@@ -275,7 +351,7 @@ onBeforeUnmount(() => {
                   title="首页"
                   @click="navigate({ name: 'home' })"
                 >
-                  <Icons name="home" :size="18" />
+                  <Icons name="home" :size="RAIL_ICON_SIZE" />
                   <span class="nav-label">首页</span>
                 </button>
               </li>
@@ -288,7 +364,7 @@ onBeforeUnmount(() => {
                   title="探索"
                   @click="navigate({ name: 'discover', tab: 'square' })"
                 >
-                  <Icons name="compass" :size="18" />
+                  <Icons name="compass" :size="RAIL_ICON_SIZE" />
                   <span class="nav-label">探索</span>
                 </button>
               </li>
@@ -297,11 +373,11 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="nav-btn"
-                  :aria-current="route.name === 'library' && route.tab !== 'downloads' ? 'page' : undefined"
+                  :aria-current="route.name === 'library' ? 'page' : undefined"
                   title="我的音乐"
                   @click="navigate({ name: 'library' })"
                 >
-                  <Icons name="library" :size="18" />
+                  <Icons name="library" :size="RAIL_ICON_SIZE" />
                   <span class="nav-label">我的音乐</span>
                 </button>
               </li>
@@ -319,7 +395,7 @@ onBeforeUnmount(() => {
                   title="我喜欢"
                   @click="navigate({ name: 'liked' })"
                 >
-                  <Icons name="heart" :size="18" />
+                  <Icons name="heart-filled" style="color: #e11d48" :size="RAIL_ICON_SIZE" />
                   <span class="nav-label">我喜欢</span>
                   <span class="nav-count tabular">{{ appStore.likedTracks.length }}</span>
                 </button>
@@ -329,11 +405,11 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="nav-btn"
-                  :aria-current="route.name === 'library' && route.tab === 'downloads' ? 'page' : undefined"
+                  :aria-current="route.name === 'downloads' ? 'page' : undefined"
                   title="本地和下载"
-                  @click="navigate({ name: 'library', tab: 'downloads' })"
+                  @click="navigate({ name: 'downloads' })"
                 >
-                  <Icons name="download" :size="18" />
+                  <Icons name="download" :size="RAIL_ICON_SIZE" />
                   <span class="nav-label">本地和下载</span>
                   <span v-if="activeDownloadsCount > 0" class="nav-count tabular">
                     {{ activeDownloadsCount }}
@@ -360,9 +436,14 @@ onBeforeUnmount(() => {
                   @click="navigate({ name: 'remote-playlist', playlist: pin })"
                 >
                   <span class="rail-pl-thumb" aria-hidden="true">
-                    <CoverImage :src="pin.cover" :alt="pin.title" :size="22" :radius="5" />
+                    <CoverImage
+                      :src="pin.cover"
+                      :alt="pin.title"
+                      :size="RAIL_COVER_SIZE"
+                      :radius="RAIL_COVER_RADIUS"
+                    />
                   </span>
-                  <span class="rail-pl-name">{{ pin.title }}</span>
+                  <span class="rail-pl-name"><span v-if="isPlatformLikedPlaylist(pin)" class="badge badge-danger">{{ getPlatformLabel(pin.platform) }}喜欢</span> {{ pin.title }}</span>
                   <span
                     class="rail-pl-dot"
                     :style="{ background: getPlatformColor(pin.platform) }"
@@ -431,7 +512,7 @@ onBeforeUnmount(() => {
                   :aria-expanded="inlineCreateOpen"
                   @click="toggleInlineCreate"
                 >
-                  <Icons name="plus" :size="15" />
+                  <Icons name="plus" :size="RAIL_ICON_SIZE" />
                 </button>
               </div>
             </div>
@@ -508,8 +589,8 @@ onBeforeUnmount(() => {
                         <CoverImage
                           :src="pl.tracks[0]?.cover"
                           :alt="pl.name"
-                          :size="24"
-                          :radius="5"
+                          :size="RAIL_COVER_SIZE"
+                          :radius="RAIL_COVER_RADIUS"
                         />
                       </span>
                       <span class="rail-pl-name">{{ pl.name }}</span>
@@ -549,11 +630,11 @@ onBeforeUnmount(() => {
                         <CoverImage
                           :src="fav.cover"
                           :alt="fav.title"
-                          :size="24"
-                          :radius="5"
+                          :size="RAIL_COVER_SIZE"
+                          :radius="RAIL_COVER_RADIUS"
                         />
                       </span>
-                      <span class="rail-pl-name">{{ fav.title }}</span>
+                      <span class="rail-pl-name"><span v-if="isPlatformLikedPlaylist(fav)" class="badge badge-danger">{{ getPlatformLabel(fav.platform) }}喜欢</span> {{ fav.title }}</span>
                       <span v-if="fav.trackCount" class="rail-pl-count tabular">
                         {{ fav.trackCount }}
                       </span>
@@ -695,6 +776,12 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .left-rail {
+  --rail-icon-size: 19px;
+  --rail-row-h: 40px;
+  --rail-row-gap: 6px;
+  --rail-cover-size: 30px;
+  --rail-cover-radius: 7px;
+  --rail-compact-btn-w: 44px;
   min-width: 0;
   height: 100%;
   display: flex;
@@ -733,11 +820,17 @@ onBeforeUnmount(() => {
   place-items: center;
   flex-shrink: 0;
   -webkit-app-region: no-drag;
-  transition: background-color var(--dur-fast) var(--ease-standard);
+  transition:
+    background-color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-standard);
 }
 
 .brand-logo:hover {
   background: var(--color-muted-hover);
+}
+
+.brand-logo:active {
+  transform: scale(0.98);
 }
 
 .brand-title-wrap {
@@ -749,7 +842,7 @@ onBeforeUnmount(() => {
   opacity: 1;
   transform: translateX(0);
   transition:
-    opacity var(--dur-rail-fade) var(--ease-rail) 60ms,
+    opacity var(--dur-rail-fade) var(--ease-rail),
     max-width var(--dur-rail) var(--ease-rail),
     transform var(--dur-rail) var(--ease-rail);
 }
@@ -797,46 +890,83 @@ onBeforeUnmount(() => {
   overflow-y: auto;
   overflow-x: hidden;
   padding-right: 2px;
+  padding-bottom: 6px;
   transition: padding-right var(--dur-rail) var(--ease-rail);
 }
 
-/* Collapsed compact top navigation: Home, Music, Divider, + */
+/* Collapsed compact navigation: fixed top buttons + scrollable playlist covers */
 .rail-compact-nav {
   position: absolute;
   top: 0;
+  bottom: 0;
   left: 0;
   width: 45px;
   z-index: 2;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: var(--rail-row-gap);
   padding-top: 2px;
   opacity: 0;
-  transform: translateX(6px);
+  transform: translateX(4px);
   visibility: hidden;
   pointer-events: none;
   transition:
-    opacity 130ms var(--ease-rail),
+    opacity var(--dur-rail-fade-out) var(--ease-rail),
     transform var(--dur-rail) var(--ease-rail),
-    visibility 0s linear 140ms;
+    visibility 0s linear var(--dur-rail-fade-out);
+}
+
+.rail-compact-fixed {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--rail-row-gap);
+  flex-shrink: 0;
+}
+
+.rail-compact-playlists {
+  width: 100%;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--rail-row-gap);
+  padding-bottom: 4px;
+  scrollbar-width: none;
+}
+
+.rail-compact-playlists::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 .rail-compact-btn {
-  width: 44px;
-  height: 40px;
+  width: var(--rail-compact-btn-w);
+  height: var(--rail-row-h);
   border-radius: var(--radius-sm);
   display: inline-grid;
   place-items: center;
+  flex-shrink: 0;
   color: var(--color-fg-muted);
   transition:
     background-color var(--dur-fast) var(--ease-standard),
-    color var(--dur-fast) var(--ease-standard);
+    color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-standard);
 }
 
 .rail-compact-btn:hover {
   background: var(--surface-hover);
   color: var(--color-fg);
+}
+
+.rail-compact-btn:active {
+  transform: scale(0.98);
 }
 
 .rail-compact-btn:focus-visible {
@@ -847,6 +977,15 @@ onBeforeUnmount(() => {
 .rail-compact-btn[aria-current='page'] {
   background: var(--surface-active);
   color: var(--color-fg);
+}
+
+.rail-compact-pl-thumb {
+  width: var(--rail-cover-size);
+  height: var(--rail-cover-size);
+  border-radius: var(--rail-cover-radius);
+  overflow: hidden;
+  display: inline-flex;
+  flex-shrink: 0;
 }
 
 .rail-compact-divider {
@@ -860,12 +999,13 @@ onBeforeUnmount(() => {
 .rail-expanded-content {
   width: 100%;
   min-width: calc(var(--rail-w-expanded) - 30px);
+  padding-top: 2px;
   opacity: 1;
   transform: translateX(0);
   visibility: visible;
   pointer-events: auto;
   transition:
-    opacity var(--dur-rail-fade) var(--ease-rail) 70ms,
+    opacity var(--dur-rail-fade) var(--ease-rail),
     transform var(--dur-rail) var(--ease-rail),
     visibility 0s linear 0s;
 }
@@ -884,28 +1024,38 @@ onBeforeUnmount(() => {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--rail-row-gap);
 }
 
 .nav-btn {
   width: 100%;
+  height: var(--rail-row-h);
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 9px 10px;
+  gap: 11px;
+  padding: 0 10px 0 calc(22.5px - var(--rail-icon-size) / 2);
   border-radius: var(--radius-sm);
   color: var(--color-fg-muted);
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 500;
   text-align: left;
   transition:
     background-color var(--dur-fast) var(--ease-standard),
-    color var(--dur-fast) var(--ease-standard);
+    color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-standard);
+}
+
+.nav-btn :deep(svg) {
+  flex-shrink: 0;
 }
 
 .nav-btn:hover {
   background: var(--surface-hover);
   color: var(--color-fg);
+}
+
+.nav-btn:active {
+  transform: scale(0.98);
 }
 
 .nav-btn[aria-current='page'] {
@@ -924,7 +1074,7 @@ onBeforeUnmount(() => {
 
 .nav-count {
   margin-left: auto;
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--color-fg-subtle);
 }
 
@@ -945,8 +1095,8 @@ onBeforeUnmount(() => {
   align-items: center;
 }
 
-.rail-pin-btn {
-  padding-right: 26px;
+.rail-pl-item.rail-pin-btn {
+  padding-right: 28px;
 }
 
 .rail-unpin-btn {
@@ -962,7 +1112,8 @@ onBeforeUnmount(() => {
   transition:
     opacity var(--dur-fast) var(--ease-standard),
     background-color var(--dur-fast) var(--ease-standard),
-    color var(--dur-fast) var(--ease-standard);
+    color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-standard);
 }
 
 .rail-pin-row:hover .rail-unpin-btn,
@@ -973,6 +1124,10 @@ onBeforeUnmount(() => {
 .rail-unpin-btn:hover {
   background: var(--surface-hover);
   color: var(--color-fg);
+}
+
+.rail-unpin-btn:active {
+  transform: scale(0.96);
 }
 
 /* Collapsible Playlists Section — Flat Text Tabs (No Glass) */
@@ -1007,12 +1162,17 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   transition:
     background-color var(--dur-fast) var(--ease-standard),
-    color var(--dur-fast) var(--ease-standard);
+    color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-standard);
 }
 
 .rail-pl-collapse-btn:hover {
   background: var(--surface-hover);
   color: var(--color-fg);
+}
+
+.rail-pl-collapse-btn:active {
+  transform: scale(0.98);
 }
 
 .rail-pl-collapse-btn :deep(svg) {
@@ -1031,7 +1191,7 @@ onBeforeUnmount(() => {
 }
 
 .rail-pl-tab {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 500;
   color: var(--color-fg-subtle);
   padding: 3px 6px;
@@ -1040,12 +1200,17 @@ onBeforeUnmount(() => {
   background: transparent;
   transition:
     background-color var(--dur-fast) var(--ease-standard),
-    color var(--dur-fast) var(--ease-standard);
+    color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-standard);
 }
 
 .rail-pl-tab:hover {
   color: var(--color-fg);
   background: var(--surface-hover);
+}
+
+.rail-pl-tab:active {
+  transform: scale(0.98);
 }
 
 .rail-pl-tab[aria-selected='true'] {
@@ -1162,11 +1327,19 @@ onBeforeUnmount(() => {
   place-items: center;
   color: var(--color-fg-subtle);
   flex-shrink: 0;
+  transition:
+    background-color var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-standard);
 }
 
 .account-refresh-btn:hover:not(:disabled) {
   background: var(--surface-hover);
   color: var(--color-fg);
+}
+
+.account-refresh-btn:active:not(:disabled) {
+  transform: scale(0.98);
 }
 
 .status-dot.is-warn {
@@ -1183,12 +1356,17 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   transition:
     background-color var(--dur-fast) var(--ease-standard),
-    color var(--dur-fast) var(--ease-standard);
+    color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-standard);
 }
 
 .rail-pl-add-btn:hover {
   background: var(--surface-hover);
   color: var(--color-fg);
+}
+
+.rail-pl-add-btn:active {
+  transform: scale(0.98);
 }
 
 .rail-pl-add-btn :deep(svg) {
@@ -1210,7 +1388,7 @@ onBeforeUnmount(() => {
   opacity: 1;
   transition:
     grid-template-rows var(--dur-medium) var(--ease-emphasized-decel),
-    opacity var(--dur-fast) var(--ease-standard);
+    opacity var(--dur-medium) var(--ease-emphasized-decel);
 }
 
 .rail-pl-body[data-expanded='false'] {
@@ -1218,7 +1396,7 @@ onBeforeUnmount(() => {
   opacity: 0;
   pointer-events: none;
   transition:
-    grid-template-rows 200ms var(--ease-emphasized-accel),
+    grid-template-rows var(--dur-exit) var(--ease-emphasized-accel),
     opacity var(--dur-fast) var(--ease-standard-accel);
 }
 
@@ -1241,7 +1419,7 @@ onBeforeUnmount(() => {
   opacity: 1;
   transition:
     grid-template-rows var(--dur-medium) var(--ease-emphasized-decel),
-    opacity var(--dur-fast) var(--ease-standard);
+    opacity var(--dur-medium) var(--ease-emphasized-decel);
 }
 
 .rail-pl-create-wrap-inner {
@@ -1267,6 +1445,9 @@ onBeforeUnmount(() => {
   color: var(--color-fg);
   font-size: 12px;
   outline: none;
+  transition:
+    border-color var(--dur-fast) var(--ease-standard),
+    background-color var(--dur-fast) var(--ease-standard);
 }
 
 .rail-pl-create-input:focus {
@@ -1287,12 +1468,19 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   color: var(--color-fg-muted);
   background: var(--color-muted);
-  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+  transition:
+    background-color var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-standard);
 }
 
 .rail-pl-create-action:hover {
   background: var(--color-muted-hover);
   color: var(--color-fg);
+}
+
+.rail-pl-create-action:active {
+  transform: scale(0.98);
 }
 
 .rail-pl-create-action.is-confirm {
@@ -1310,7 +1498,7 @@ onBeforeUnmount(() => {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--rail-row-gap);
 }
 
 .rail-pl-list.is-tab-entering {
@@ -1320,7 +1508,7 @@ onBeforeUnmount(() => {
 @keyframes tabListReveal {
   from {
     opacity: 0;
-    transform: translateY(3px);
+    transform: translateY(4px);
   }
   to {
     opacity: 1;
@@ -1330,23 +1518,29 @@ onBeforeUnmount(() => {
 
 .rail-pl-item {
   width: 100%;
+  height: var(--rail-row-h);
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
+  gap: 10px;
+  padding: 0 10px 0 calc(22.5px - var(--rail-cover-size) / 2);
   border-radius: var(--radius-sm);
   color: var(--color-fg-muted);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   text-align: left;
   transition:
     background-color var(--dur-fast) var(--ease-standard),
-    color var(--dur-fast) var(--ease-standard);
+    color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-standard);
 }
 
 .rail-pl-item:hover {
   background: var(--surface-hover);
   color: var(--color-fg);
+}
+
+.rail-pl-item:active {
+  transform: scale(0.98);
 }
 
 .rail-pl-item[aria-current='page'] {
@@ -1356,9 +1550,9 @@ onBeforeUnmount(() => {
 }
 
 .rail-pl-thumb {
-  width: 24px;
-  height: 24px;
-  border-radius: 5px;
+  width: var(--rail-cover-size);
+  height: var(--rail-cover-size);
+  border-radius: var(--rail-cover-radius);
   overflow: hidden;
   flex-shrink: 0;
   display: inline-flex;
@@ -1373,7 +1567,7 @@ onBeforeUnmount(() => {
 }
 
 .rail-pl-count {
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--color-fg-subtle);
   flex-shrink: 0;
 }
@@ -1416,11 +1610,16 @@ onBeforeUnmount(() => {
     height var(--dur-rail) var(--ease-rail),
     padding var(--dur-rail) var(--ease-rail),
     gap var(--dur-rail) var(--ease-rail),
-    background-color var(--dur-fast) var(--ease-standard);
+    background-color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-standard);
 }
 
 .account-card:hover {
   background: var(--surface-hover);
+}
+
+.account-card:active {
+  transform: scale(0.98);
 }
 
 .account-avatar {
@@ -1458,7 +1657,7 @@ onBeforeUnmount(() => {
   opacity: 1;
   transform: translateX(0);
   transition:
-    opacity var(--dur-rail-fade) var(--ease-rail) 60ms,
+    opacity var(--dur-rail-fade) var(--ease-rail),
     max-width var(--dur-rail) var(--ease-rail),
     transform var(--dur-rail) var(--ease-rail);
 }
@@ -1549,12 +1748,17 @@ onBeforeUnmount(() => {
     height var(--dur-rail) var(--ease-rail),
     border-radius var(--dur-rail) var(--ease-rail),
     background-color var(--dur-fast) var(--ease-standard),
-    color var(--dur-fast) var(--ease-standard);
+    color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-fast) var(--ease-standard);
 }
 
 .rail-utility-btn:hover {
   background: var(--surface-hover);
   color: var(--utility-fg-hover);
+}
+
+.rail-utility-btn:active {
+  transform: scale(0.98);
 }
 
 .rail-utility-btn[aria-current='page'] {
@@ -1591,10 +1795,10 @@ onBeforeUnmount(() => {
   opacity: 0;
   max-width: 0;
   flex: 0 0 0;
-  transform: translateX(-6px);
+  transform: translateX(-4px);
   pointer-events: none;
   transition:
-    opacity 130ms var(--ease-rail),
+    opacity var(--dur-rail-fade-out) var(--ease-rail),
     max-width var(--dur-rail) var(--ease-rail),
     transform var(--dur-rail) var(--ease-rail);
 }
@@ -1606,13 +1810,13 @@ onBeforeUnmount(() => {
 
 .left-rail.is-collapsed .rail-expanded-content {
   opacity: 0;
-  transform: translateX(-8px);
+  transform: translateX(-4px);
   visibility: hidden;
   pointer-events: none;
   transition:
-    opacity 140ms var(--ease-rail),
+    opacity var(--dur-rail-fade-out) var(--ease-rail),
     transform var(--dur-rail) var(--ease-rail),
-    visibility 0s linear 150ms;
+    visibility 0s linear var(--dur-rail-fade-out);
 }
 
 .left-rail.is-collapsed .rail-compact-nav {
@@ -1621,7 +1825,7 @@ onBeforeUnmount(() => {
   visibility: visible;
   pointer-events: auto;
   transition:
-    opacity 180ms var(--ease-rail) 60ms,
+    opacity var(--dur-rail-fade) var(--ease-rail),
     transform var(--dur-rail) var(--ease-rail),
     visibility 0s linear 0s;
 }
@@ -1641,10 +1845,10 @@ onBeforeUnmount(() => {
   opacity: 0;
   max-width: 0;
   flex: 0 0 0;
-  transform: translateX(-6px);
+  transform: translateX(-4px);
   pointer-events: none;
   transition:
-    opacity 130ms var(--ease-rail),
+    opacity var(--dur-rail-fade-out) var(--ease-rail),
     max-width var(--dur-rail) var(--ease-rail),
     transform var(--dur-rail) var(--ease-rail);
 }
@@ -1669,5 +1873,37 @@ onBeforeUnmount(() => {
 .left-rail.is-collapsed .rail-utility-btn[aria-current='page'] {
   background: var(--surface-active);
   color: var(--utility-fg-active);
+}
+
+/* Short window (e.g. 600px minHeight): tighten compact nav spacing and unify scrolling
+   so '+' and all playlist covers stay reachable without nested scroll trapping.
+   Normal heights (>= 720px) remain untouched. */
+@media (max-height: 690px) {
+  .rail-compact-nav {
+    --rail-row-h: 34px;
+    --rail-row-gap: 2px;
+    padding-top: 1px;
+    padding-bottom: 2px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+  }
+
+  .rail-compact-nav::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
+  .rail-compact-divider {
+    margin: 2px 0;
+  }
+
+  .rail-compact-playlists {
+    flex: 0 0 auto;
+    overflow: visible;
+    padding-bottom: 0;
+  }
 }
 </style>

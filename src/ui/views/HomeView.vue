@@ -54,6 +54,7 @@ import {
   toChineseError,
 } from '../utils/format';
 import CoverImage from '../components/CoverImage.vue';
+import TrackMenu from '../components/TrackMenu.vue';
 import Icons from '../components/Icons.vue';
 
 interface SectionLoadState<T> {
@@ -252,10 +253,6 @@ function handleYoutubeItemClick(item: YoutubeHomeItem, shelf: YoutubeHomeShelf):
 }
 
 const recentTracks = computed(() => getMergedRecentTracks().slice(0, 12));
-const enabledSourcesCount = computed(() => appStore.sources.filter((s) => s.enabled).length);
-const loggedInCount = computed(
-  () => Object.values(appStore.accounts).filter((a) => a && a.cookie).length,
-);
 const neteaseCookie = computed(() => (appStore.accounts.netease?.cookie ?? '').trim());
 const neteaseSignedIn = computed(() => /(?:^|;\s*)MUSIC_U=[^;\s]+/.test(neteaseCookie.value));
 
@@ -805,7 +802,7 @@ onMounted(() => {
       <div class="header-left">
         <h1 class="home-title">{{ greeting.title }}</h1>
         <p class="home-sub">
-          {{ greeting.subtitle }} · 已登录 {{ loggedInCount }} 个平台 · 已启用 {{ enabledSourcesCount }} 个音源
+          {{ greeting.subtitle }}
         </p>
       </div>
       <div class="header-right-ops">
@@ -1121,6 +1118,7 @@ onMounted(() => {
               >
                 <Icons name="queue" :size="15" />
               </button>
+              <TrackMenu :track="track" />
             </div>
           </div>
         </div>
@@ -1265,6 +1263,7 @@ onMounted(() => {
               >
                 <Icons name="queue" :size="15" />
               </button>
+              <TrackMenu :track="track" />
             </div>
           </div>
         </div>
@@ -1402,6 +1401,7 @@ onMounted(() => {
               >
                 <Icons name="queue" :size="15" />
               </button>
+              <TrackMenu :track="track" />
             </div>
           </div>
         </div>
@@ -1536,6 +1536,7 @@ onMounted(() => {
               >
                 <Icons name="queue" :size="15" />
               </button>
+              <TrackMenu :track="track" />
             </div>
           </div>
         </div>
@@ -1824,6 +1825,7 @@ onMounted(() => {
               >
                 <Icons name="queue" :size="15" />
               </button>
+              <TrackMenu :track="track" />
             </div>
           </div>
         </div>
@@ -1925,6 +1927,7 @@ onMounted(() => {
               >
                 <Icons name="queue" :size="15" />
               </button>
+              <TrackMenu :track="track" />
             </div>
           </div>
         </div>

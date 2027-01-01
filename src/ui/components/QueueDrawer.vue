@@ -4,6 +4,7 @@ import { player } from '../../core';
 import { appStore, playTrackList, showToast, trackKey } from '../state/appStore';
 import { formatTime, getPlatformLabel } from '../utils/format';
 import CoverImage from './CoverImage.vue';
+import TrackMenu from './TrackMenu.vue';
 import Icons from './Icons.vue';
 
 const listEl = ref<HTMLElement | null>(null);
@@ -107,15 +108,7 @@ async function locateCurrent(): Promise<void> {
               </div>
             </div>
             <span class="queue-dur tabular">{{ formatTime(track.durationSec) }}</span>
-            <button
-              type="button"
-              class="btn-icon queue-rm"
-              title="从队列移除"
-              aria-label="从队列移除"
-              @click.stop="removeAt(idx)"
-            >
-              <Icons name="x" :size="14" />
-            </button>
+            <TrackMenu :track="track" remove-label="从队列移除" @remove="removeAt(idx)" />
           </div>
 
           <div v-if="!player.state.queue.length" class="queue-empty">
@@ -252,16 +245,6 @@ async function locateCurrent(): Promise<void> {
 .queue-dur {
   font-size: 11.5px;
   color: var(--color-fg-subtle);
-}
-
-.queue-rm {
-  opacity: 0;
-  width: 28px;
-  height: 28px;
-}
-
-.queue-row:hover .queue-rm {
-  opacity: 1;
 }
 
 .queue-empty {

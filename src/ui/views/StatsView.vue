@@ -15,6 +15,7 @@ import {
   getPlatformLabel,
 } from '../utils/format';
 import CoverImage from '../components/CoverImage.vue';
+import TrackMenu from '../components/TrackMenu.vue';
 import Icons from '../components/Icons.vue';
 
 interface BucketTotals {
@@ -874,6 +875,7 @@ function executeClearEvents(): void {
               <span class="rank-duration tabular">{{ formatListeningDuration(row.seconds) }}</span>
               <span class="rank-plays tabular">{{ row.plays }} 次</span>
             </div>
+            <TrackMenu v-if="row.track" :track="row.track" />
           </div>
         </div>
         <div v-else class="empty-muted">暂无歌曲分桶数据，听歌后自动按曲目累计时长与次数。</div>
@@ -939,6 +941,7 @@ function executeClearEvents(): void {
                 </template>
                 <span v-else class="rank-extra tabular">{{ formatTime(track.durationSec) }}</span>
               </div>
+              <TrackMenu :track="track" />
             </div>
           </div>
           <div v-else class="empty-muted">暂无最近播放记录</div>

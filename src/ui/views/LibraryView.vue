@@ -3,10 +3,10 @@
  * 我的音乐视图（同步移动端 + 参考图二结构）：
  * - 顶部资料卡：真实头像 + 刷新资料 + 扫码登录（已去除播放统计按钮）
  * - 四卡：我喜欢 / 听歌统计 / 最近播放 / 音源
- * - 分类排（本地 / 收藏 / 下载 / 各平台）+ 搜索 + 歌单/专辑切换 + 列表（封面/名/歌曲数，支持打开播放与固定到侧栏）
- * - 保留所有既有功能：网易云云盘/关注歌手、B站稍后再看、喜马拉雅订阅/喜欢/关注/续播、下载取消/本地播放/打开目录、最近播放
+ * - 分类排（本地 / 收藏 / 各平台）+ 搜索 + 分类切换 + 列表（封面/名/歌曲数，支持打开播放与固定到侧栏）
+ * - 保留所有既有功能：网易云云盘/关注歌手、B站稍后再看、喜马拉雅订阅/喜欢/关注/续播、最近播放
  */
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onMounted, reactive, ref, shallowReactive, watch } from 'vue';
 import {
   biliWatchLater,
   getStats,
@@ -15,16 +15,14 @@ import {
   player,
   ximalayaFollowing,
   ximalayaLikedTracks,
-  ximalayaSubscriptions,
+  neteaseSavedAlbums,
   type AccountPlaylist,
   type Creator,
   type PlatformId,
-  type PlaylistResult,
   type Track,
 } from '../../core';
 import {
   appStore,
-  cancelDownloadTask,
   clearLocalRecentTracks,
   clearXimalayaResumes,
   currentRoute,
@@ -33,21 +31,19 @@ import {
   getMergedRecentTracks,
   getPrimaryLoggedInAccount,
   isPlaylistPinned,
+  isPlatformLikedPlaylist,
   isTrackLiked,
   navigate,
   openAccountQrModal,
-  openDownloadsFolder,
-  playDownloadedRecord,
   playTrackList,
   refreshAllLoggedInProfiles,
-  removeDownloadRecord,
   replaceCurrentRoute,
-  requestDownloadTrack,
   syncPlatformPlaylists,
   toggleFavoritePlaylist,
   toggleLikeTrack,
   togglePinPlaylist,
   trackKey,
+  type LibrarySection,
   type RemotePlaylistRef,
 } from '../state/appStore';
 import {
@@ -60,25 +56,25 @@ import {
   toChineseError,
 } from '../utils/format';
 import CoverImage from '../components/CoverImage.vue';
+import TrackMenu from '../components/TrackMenu.vue';
 import Icons from '../components/Icons.vue';
 import LocatePlayingButton from '../components/LocatePlayingButton.vue';
 
-type StaticCategory = 'local' | 'favorites' | 'downloads' | 'recent';
+type StaticCategory = 'local' | 'favorites' | 'recent';
 type ActiveCategory = StaticCategory | `platform:${PlatformId}`;
-type ContentKind = 'playlist' | 'album';
-type SpecialPanel =
-  | null
-  | 'netease-cloud'
-  | 'netease-artists'
-  | 'bili-watchlater'
-  | 'xm-liked'
-  | 'xm-following'
-  | 'xm-resume';
-
-const activeCategory = ref<ActiveCategory>('local');
-const contentKind = ref<ContentKind>('playlist');
+const activeCategory = computed<ActiveCategory>({
+  get() {
+    const r = currentRoute();
+    if (r.name !== 'library') return 'local';
+    if (r.tab === 'favorites' || r.tab === 'recent') return r.tab;
+    if (r.tab === 'ximalaya') return 'platform:ximalaya';
+    const pid = r.tab === 'synced' ? loggedInPlatforms.value[0]
+      : playlistPlatforms.find(id => r.tab === `platform:${id}`);
+    return pid ? `platform:${pid}` : 'local';
+  },
+  set(tab) { replaceCurrentRoute({ name: 'library', tab }); },
+});
 const filterQuery = ref('');
-const specialPanel = ref<SpecialPanel>(null);
 const recentListEl = ref<HTMLElement | null>(null);
 const flashTrackId = ref('');
 const profileAvatarFailed = ref(false);
@@ -96,40 +92,44 @@ const cloudState = reactive({
   maxBytes: 0,
 });
 
-const followedArtistsState = reactive({
-  items: [] as Creator[],
-  loading: false,
-  loaded: false,
-  error: '',
-});
+// Each account owns its results. Ignore pending replies after logout or replacement.
+function accountList<T>(platform: PlatformId, fetchItems: () => Promise<T[]>, fallback: string) {
+  const state = shallowReactive({ items: [] as T[], loading: false, loaded: false, error: '' });
+  let revision = 0;
+  watch(() => appStore.accounts[platform]?.cookie, () => {
+    revision++;
+    Object.assign(state, { items: [], loading: false, loaded: false, error: '' });
+  }, { flush: 'sync' });
 
-const watchLaterState = reactive({
-  items: [] as Track[],
-  loading: false,
-  loaded: false,
-  error: '',
-});
+  async function load(force = false) {
+    if (!appStore.accounts[platform]?.cookie || state.loading || (!force && state.loaded)) return;
+    const token = revision;
+    state.loading = true;
+    state.error = '';
+    try {
+      const items = await fetchItems();
+      if (token !== revision) return;
+      state.items = items;
+      state.loaded = true;
+    } catch (err) {
+      if (token === revision) state.error = toChineseError(err, fallback);
+    } finally {
+      if (token === revision) state.loading = false;
+    }
+  }
+  return { state, load };
+}
 
-const xmSubsState = reactive({
-  items: [] as PlaylistResult[],
-  loading: false,
-  loaded: false,
-  error: '',
-});
-
-const xmLikedState = reactive({
-  items: [] as Track[],
-  loading: false,
-  loaded: false,
-  error: '',
-});
-
-const xmFollowingState = reactive({
-  items: [] as Creator[],
-  loading: false,
-  loaded: false,
-  error: '',
-});
+const { state: followedArtistsState, load: loadFollowedArtists } =
+  accountList('netease', () => neteaseFollowedArtists(0, 50), '读取关注歌手失败');
+const { state: albumState, load: loadAlbums } =
+  accountList('netease', neteaseSavedAlbums, '读取网易云专辑失败');
+const { state: watchLaterState, load: loadWatchLater } =
+  accountList('bilibili', () => biliWatchLater(1), '读取 B 站稍后再看失败');
+const { state: xmLikedState, load: loadXmLiked } =
+  accountList('ximalaya', ximalayaLikedTracks, '读取喜马拉雅喜欢声音失败');
+const { state: xmFollowingState, load: loadXmFollowing } =
+  accountList('ximalaya', () => ximalayaFollowing(1), '读取喜马拉雅关注主播失败');
 
 const playlistPlatforms = getQrLoginPlatforms().map((p) => p.id);
 const loggedInPlatforms = computed(() =>
@@ -145,51 +145,7 @@ const needsLogin = computed(() =>
   activePlatformId.value !== null && !loggedInPlatforms.value.includes(activePlatformId.value),
 );
 
-watch(
-  () => currentRoute(),
-  (r) => {
-    if (r.name !== 'library' || !r.tab) return;
-    if (r.tab === 'local' || r.tab === 'favorites' || r.tab === 'downloads' || r.tab === 'recent') {
-      activeCategory.value = r.tab;
-      specialPanel.value = null;
-    } else if (r.tab.startsWith('platform:')) {
-      const pid = r.tab.slice('platform:'.length) as PlatformId;
-      if (playlistPlatforms.includes(pid)) {
-        activeCategory.value = `platform:${pid}`;
-        specialPanel.value = null;
-      }
-    } else if (r.tab === 'synced') {
-      const first = loggedInPlatforms.value[0];
-      activeCategory.value = first ? `platform:${first}` : 'local';
-      specialPanel.value = null;
-    } else if (r.tab === 'ximalaya') {
-      activeCategory.value = 'platform:ximalaya';
-      specialPanel.value = needsLogin.value ? null : 'xm-resume';
-    }
-  },
-  { immediate: true },
-);
-
-watch(activeCategory, (cat) => {
-  specialPanel.value = null;
-  filterQuery.value = '';
-  const r = currentRoute();
-  if (r.name === 'library' && r.tab !== cat) {
-    replaceCurrentRoute({ name: 'library', tab: cat });
-  }
-});
-
-watch([activePlatformId, needsLogin], ([pid, loggedOut]) => {
-  if (loggedOut) specialPanel.value = null;
-  if (!pid || loggedOut) return;
-  const bucket = appStore.syncedPlaylists[pid];
-  if (!bucket || (!bucket.syncedAt && !bucket.loading && !bucket.error)) {
-    void syncPlatformPlaylists(pid, { silent: true });
-  }
-  if (pid === 'ximalaya' && !xmSubsState.loaded && !xmSubsState.loading) {
-    void loadXmSubs(false);
-  }
-});
+watch(activeCategory, () => { filterQuery.value = ''; });
 
 const primaryAccount = computed(() => getPrimaryLoggedInAccount());
 const primaryAvatar = computed(() => primaryAccount.value?.avatar?.trim() || '');
@@ -267,34 +223,63 @@ const activePlatformBucket = computed(() =>
   activePlatformId.value ? appStore.syncedPlaylists[activePlatformId.value] : undefined,
 );
 
-const filteredPlatformItems = computed<AccountPlaylist[]>(() => {
-  const pid = activePlatformId.value;
-  if (!pid) return [];
-  const raw = activePlatformBucket.value?.items ?? [];
-  const byKind = raw.filter((item) => {
-    const isAlbumLike =
-      isXimalayaPlatform(item.platform) ||
-      (item.platform === 'bilibili' && item.id.startsWith('season:'));
-    if (contentKind.value === 'album') {
-      return isAlbumLike;
-    }
-    return isXimalayaPlatform(item.platform) ? true : !item.id.startsWith('season:');
-  });
-  const q = normalizedQuery.value;
-  if (!q) return byKind;
-  return byKind.filter((item) => item.title.toLowerCase().includes(q));
+const sectionLabels: Record<LibrarySection, string> = {
+  playlist: '歌单', album: '专辑', created: '自建', liked: '喜欢', favorite: '收藏', other: '其他',
+  'netease-cloud': '云盘', 'netease-artists': '关注歌手', 'netease-albums': '专辑',
+  'bili-watchlater': '稍后再看', 'xm-liked': '收藏', 'xm-following': '关注', 'xm-resume': '历史',
+};
+
+const sections = computed<LibrarySection[]>(() => {
+  const items = activePlatformBucket.value?.items ?? [];
+  switch (activePlatformId.value) {
+    case 'netease': return ['created', 'favorite', 'liked', 'netease-albums', 'netease-artists', 'netease-cloud'];
+    case 'qq': return ['created', 'favorite', 'liked'];
+    case 'kugou': return items.some(p => p.kind === 'other')
+      ? ['created', 'favorite', 'liked', 'other'] : ['created', 'favorite', 'liked'];
+    case 'bilibili': return ['created', 'favorite', 'bili-watchlater'];
+    case 'ximalaya': return ['favorite', 'xm-liked', 'xm-following', 'xm-resume', 'created'];
+    default: return activeCategory.value === 'favorites' ? ['playlist', 'album'] : ['playlist'];
+  }
 });
 
-const filteredDownloads = computed(() => {
-  const q = normalizedQuery.value;
-  if (!q) return appStore.downloads;
-  return appStore.downloads.filter(
-    (rec) =>
-      rec.track.title.toLowerCase().includes(q) ||
-      (rec.track.artist ?? '').toLowerCase().includes(q) ||
-      getPlatformLabel(rec.track.platform).toLowerCase().includes(q),
-  );
+function sectionLabel(key: LibrarySection) {
+  if (activePlatformId.value === 'ximalaya') {
+    if (key === 'favorite') return '订阅';
+    if (key === 'created') return '自建专辑';
+  }
+  if (activePlatformId.value === 'bilibili' && key === 'created') return '自建收藏夹';
+  return sectionLabels[key];
+}
+
+const contentKind = computed<LibrarySection>({
+  get() {
+    const r = currentRoute();
+    if (r.name === 'library') {
+      if (r.section && sections.value.includes(r.section)) return r.section;
+      if (r.tab === 'ximalaya') return 'xm-resume';
+    }
+    const items = activePlatformBucket.value?.items;
+    // A partial QQ sync can return only favorites or likes.
+    return sections.value.find(key => items?.some(item => item.kind === key)) ?? sections.value[0];
+  },
+  set(section) { replaceCurrentRoute({ name: 'library', tab: activeCategory.value, section }); },
 });
+
+const specialPanel = computed(() => {
+  const key = contentKind.value;
+  switch (key) {
+    case 'netease-cloud': case 'netease-artists': case 'netease-albums':
+    case 'bili-watchlater': case 'xm-liked': case 'xm-following': case 'xm-resume':
+      return key;
+    default: return null;
+  }
+});
+const filteredPlatformItems = computed(() => (activePlatformBucket.value?.items ?? []).filter(item =>
+  item.kind === contentKind.value && item.title.toLowerCase().includes(normalizedQuery.value),
+));
+const filteredAlbums = computed(() => albumState.items.filter(item =>
+  item.title.toLowerCase().includes(normalizedQuery.value),
+));
 
 const filteredRecentTracks = computed(() => {
   const q = normalizedQuery.value;
@@ -314,7 +299,7 @@ const currentInRecent = computed(() => {
 });
 
 const showKindSwitch = computed(
-  () => !needsLogin.value && activeCategory.value !== 'downloads' && activeCategory.value !== 'recent' && !specialPanel.value,
+  () => (!needsLogin.value || activePlatformId.value === 'ximalaya') && activeCategory.value !== 'recent',
 );
 
 function platformTabLabel(pid: PlatformId): string {
@@ -331,13 +316,6 @@ function formatBytes(bytes: number): string {
     idx++;
   }
   return `${v.toFixed(v >= 10 ? 1 : 2)} ${units[idx]}`;
-}
-
-function kindLabel(kind: AccountPlaylist['kind']): string {
-  if (kind === 'liked') return '喜欢';
-  if (kind === 'created') return '自建';
-  if (kind === 'favorite') return '收藏';
-  return '';
 }
 
 function toRemoteRef(pl: AccountPlaylist): RemotePlaylistRef {
@@ -369,29 +347,43 @@ function openCreator(c: Creator): void {
   });
 }
 
-function openSpecialPanel(panel: SpecialPanel): void {
-  specialPanel.value = specialPanel.value === panel ? null : panel;
-  if (!specialPanel.value) return;
+function loadPanel() {
+  if (needsLogin.value) return;
+  const panel = specialPanel.value;
+  if (panel === 'netease-albums') void loadAlbums();
   if (panel === 'netease-cloud' && !cloudState.loaded) void loadCloudSongs(true);
-  if (panel === 'netease-artists' && !followedArtistsState.loaded) void loadFollowedArtists(false);
-  if (panel === 'bili-watchlater' && !watchLaterState.loaded) void loadWatchLater(false);
-  if (panel === 'xm-liked' && !xmLikedState.loaded) void loadXmLiked(false);
-  if (panel === 'xm-following' && !xmFollowingState.loaded) void loadXmFollowing(false);
+  if (panel === 'netease-artists') void loadFollowedArtists();
+  if (panel === 'bili-watchlater') void loadWatchLater();
+  if (panel === 'xm-liked') void loadXmLiked();
+  if (panel === 'xm-following') void loadXmFollowing();
 }
+
+let cloudRevision = 0;
+watch(() => appStore.accounts.netease?.cookie, () => {
+  cloudRevision++;
+  Object.assign(cloudState, {
+    tracks: [], loaded: false, loading: false, loadingMore: false, error: '',
+    total: 0, nextOffset: undefined, usedBytes: 0, maxBytes: 0,
+  });
+}, { flush: 'sync' });
+
+watch([specialPanel, () => activePlatformId.value && appStore.accounts[activePlatformId.value]?.cookie], loadPanel);
 
 async function loadCloudSongs(reset = true): Promise<void> {
   if (!appStore.accounts.netease?.cookie) return;
+  const token = cloudRevision;
+  if (cloudState.loading || cloudState.loadingMore) return;
   if (reset) {
-    if (cloudState.loading) return;
     cloudState.loading = true;
     cloudState.error = '';
   } else {
-    if (cloudState.loadingMore || cloudState.nextOffset == null) return;
+    if (cloudState.nextOffset == null) return;
     cloudState.loadingMore = true;
   }
   try {
     const offset = reset ? 0 : (cloudState.nextOffset ?? 0);
     const res = await neteaseCloudSongs(offset, 100);
+    if (token !== cloudRevision) return;
     cloudState.tracks = reset ? res.tracks : [...cloudState.tracks, ...res.tracks];
     cloudState.nextOffset = res.nextOffset;
     cloudState.total = res.total;
@@ -399,85 +391,12 @@ async function loadCloudSongs(reset = true): Promise<void> {
     cloudState.maxBytes = res.maxBytes;
     cloudState.loaded = true;
   } catch (err) {
-    cloudState.error = toChineseError(err, '读取网易云云盘失败');
+    if (token === cloudRevision) cloudState.error = toChineseError(err, '读取网易云云盘失败');
   } finally {
-    cloudState.loading = false;
-    cloudState.loadingMore = false;
-  }
-}
-
-async function loadFollowedArtists(force = false): Promise<void> {
-  if (!appStore.accounts.netease?.cookie) return;
-  if (!force && (followedArtistsState.loaded || followedArtistsState.loading)) return;
-  followedArtistsState.loading = true;
-  followedArtistsState.error = '';
-  try {
-    followedArtistsState.items = await neteaseFollowedArtists(0, 50);
-    followedArtistsState.loaded = true;
-  } catch (err) {
-    followedArtistsState.error = toChineseError(err, '读取关注歌手失败');
-  } finally {
-    followedArtistsState.loading = false;
-  }
-}
-
-async function loadWatchLater(force = false): Promise<void> {
-  if (!appStore.accounts.bilibili?.cookie) return;
-  if (!force && (watchLaterState.loaded || watchLaterState.loading)) return;
-  watchLaterState.loading = true;
-  watchLaterState.error = '';
-  try {
-    watchLaterState.items = await biliWatchLater(1);
-    watchLaterState.loaded = true;
-  } catch (err) {
-    watchLaterState.error = toChineseError(err, '读取 B 站稍后再看失败');
-  } finally {
-    watchLaterState.loading = false;
-  }
-}
-
-async function loadXmSubs(force = false): Promise<void> {
-  if (!appStore.accounts.ximalaya?.cookie) return;
-  if (!force && (xmSubsState.loaded || xmSubsState.loading)) return;
-  xmSubsState.loading = true;
-  xmSubsState.error = '';
-  try {
-    xmSubsState.items = await ximalayaSubscriptions();
-    xmSubsState.loaded = true;
-  } catch (err) {
-    xmSubsState.error = toChineseError(err, '读取喜马拉雅订阅失败');
-  } finally {
-    xmSubsState.loading = false;
-  }
-}
-
-async function loadXmLiked(force = false): Promise<void> {
-  if (!appStore.accounts.ximalaya?.cookie) return;
-  if (!force && (xmLikedState.loaded || xmLikedState.loading)) return;
-  xmLikedState.loading = true;
-  xmLikedState.error = '';
-  try {
-    xmLikedState.items = await ximalayaLikedTracks();
-    xmLikedState.loaded = true;
-  } catch (err) {
-    xmLikedState.error = toChineseError(err, '读取喜马拉雅喜欢声音失败');
-  } finally {
-    xmLikedState.loading = false;
-  }
-}
-
-async function loadXmFollowing(force = false): Promise<void> {
-  if (!appStore.accounts.ximalaya?.cookie) return;
-  if (!force && (xmFollowingState.loaded || xmFollowingState.loading)) return;
-  xmFollowingState.loading = true;
-  xmFollowingState.error = '';
-  try {
-    xmFollowingState.items = await ximalayaFollowing(1);
-    xmFollowingState.loaded = true;
-  } catch (err) {
-    xmFollowingState.error = toChineseError(err, '读取喜马拉雅关注主播失败');
-  } finally {
-    xmFollowingState.loading = false;
+    if (token === cloudRevision) {
+      cloudState.loading = false;
+      cloudState.loadingMore = false;
+    }
   }
 }
 
@@ -501,6 +420,7 @@ function confirmDeletePlaylist(id: string, name: string): void {
 }
 
 onMounted(() => {
+  loadPanel();
   for (const p of loggedInPlatforms.value) {
     const bucket = appStore.syncedPlaylists[p];
     if (!bucket || (!bucket.syncedAt && !bucket.loading && !bucket.error)) {
@@ -589,9 +509,9 @@ onMounted(() => {
       </button>
     </section>
 
-    <!-- 红框区域（参考图二：顶部分类排 + 搜索 + 歌单/专辑切换 + 列表） -->
+    <!-- 红框区域（参考图二：顶部分类排 + 搜索 + 分类切换 + 列表） -->
     <section class="library-shelf">
-      <!-- 1. 顶部分类排：本地 / 收藏 / 下载 / 各平台 (+ 最近播放激活时显示) -->
+      <!-- 1. 顶部分类排：本地 / 收藏 / 各平台 (+ 最近播放激活时显示) -->
       <div class="cat-strip-wrap">
         <div class="cat-strip" role="tablist" aria-label="资料库分类">
           <button
@@ -616,18 +536,6 @@ onMounted(() => {
           >
             <Icons name="heart" :size="15" />
             <span>收藏</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            class="cat-pill"
-            :class="{ active: activeCategory === 'downloads' }"
-            :aria-selected="activeCategory === 'downloads'"
-            @click="activeCategory = 'downloads'"
-          >
-            <Icons name="download" :size="15" />
-            <span>下载</span>
           </button>
 
           <button
@@ -659,7 +567,7 @@ onMounted(() => {
       </div>
 
       <!-- 2. 搜索栏 -->
-      <div v-if="!needsLogin" class="shelf-search">
+      <div v-if="!needsLogin && (!specialPanel || specialPanel === 'netease-albums')" class="shelf-search">
         <Icons name="search" :size="16" class="shelf-search-icon" />
         <input
           v-model="filterQuery"
@@ -680,30 +588,13 @@ onMounted(() => {
         </button>
       </div>
 
-      <!-- 3. 歌单 / 专辑 切换 + 右侧操作 -->
+      <!-- 3. 内容分类 + 右侧操作 -->
       <div v-if="showKindSwitch" class="kind-bar">
         <div class="kind-pills" role="tablist" aria-label="内容类型">
-          <button
-            type="button"
-            role="tab"
-            class="kind-pill"
-            :class="{ active: contentKind === 'playlist' }"
-            :aria-selected="contentKind === 'playlist'"
-            @click="contentKind = 'playlist'"
-          >
-            <Icons name="playlist" :size="15" />
-            <span>歌单</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            class="kind-pill"
-            :class="{ active: contentKind === 'album' }"
-            :aria-selected="contentKind === 'album'"
-            @click="contentKind = 'album'"
-          >
-            <Icons name="disc" :size="15" />
-            <span>专辑</span>
+          <button v-for="key in sections" :key="key" type="button" role="tab"
+            class="kind-pill" :class="{ active: contentKind === key }"
+            :aria-selected="contentKind === key" @click="contentKind = key">
+            {{ sectionLabel(key) }}
           </button>
         </div>
 
@@ -719,21 +610,21 @@ onMounted(() => {
           </button>
 
           <button
-            v-else-if="activePlatformId"
+            v-else-if="activePlatformId && !needsLogin && !specialPanel"
             type="button"
             class="btn btn-outline btn-sm"
             :disabled="activePlatformBucket?.loading"
             @click="syncPlatformPlaylists(activePlatformId)"
           >
             <Icons name="refresh" :size="13" :class="{ spin: activePlatformBucket?.loading }" />
-            {{ activePlatformBucket?.loading ? '同步中…' : '刷新歌单' }}
+            {{ activePlatformBucket?.loading ? '同步中…' : activePlatformId === 'ximalaya' ? '刷新专辑' : '刷新歌单' }}
           </button>
         </div>
       </div>
 
       <!-- ==================== A. 本地 ==================== -->
       <div v-if="activeCategory === 'local'" class="shelf-body">
-        <div v-if="contentKind === 'playlist'" class="media-list">
+        <div class="media-list">
           <div
             v-if="showLikedInLocal"
             class="media-row"
@@ -779,10 +670,6 @@ onMounted(() => {
             未找到匹配的本地歌单。
           </div>
         </div>
-
-        <div v-else class="empty-box card-subtle">
-          暂无本地专辑，可在「收藏」或已登录平台中浏览专辑。
-        </div>
       </div>
 
       <!-- ==================== B. 收藏 ==================== -->
@@ -798,7 +685,8 @@ onMounted(() => {
             <div class="media-row-meta">
               <div class="media-row-title ellipsis">{{ fav.title }}</div>
               <div class="media-row-sub">
-                <span>{{ getPlatformLabel(fav.platform) }}</span>
+                <span v-if="isPlatformLikedPlaylist(fav)" class="badge badge-danger">{{ getPlatformLabel(fav.platform) }}喜欢</span>
+                <span v-else>{{ getPlatformLabel(fav.platform) }}</span>
                 <template v-if="fav.trackCount != null"> · {{ fav.trackCount }} 首歌曲</template>
               </div>
             </div>
@@ -830,125 +718,6 @@ onMounted(() => {
             filterQuery
               ? `未找到与「${filterQuery}」匹配的收藏${contentKind === 'album' ? '专辑' : '歌单'}。`
               : `暂无本地收藏的${contentKind === 'album' ? '专辑' : '歌单'}，可在详情页点击「本地收藏」。`
-          }}
-        </div>
-      </div>
-
-      <!-- ==================== C. 下载（本地和下载） ==================== -->
-      <div v-else-if="activeCategory === 'downloads'" class="shelf-body">
-        <div class="content-head">
-          <div>
-            <h2>本地和下载</h2>
-            <p class="section-hint">
-              支持取消进行中的下载、直接播放本地已下载文件与打开系统下载目录（喜马拉雅节目禁止下载）
-            </p>
-          </div>
-          <div class="head-ops">
-            <button type="button" class="btn btn-outline btn-sm" @click="openDownloadsFolder">
-              <Icons name="folder" :size="15" />
-              打开下载目录
-            </button>
-          </div>
-        </div>
-
-        <div v-if="filteredDownloads.length" class="download-list">
-          <div v-for="rec in filteredDownloads" :key="rec.id" class="dl-row card">
-            <CoverImage :src="rec.track.cover" :alt="rec.track.title" :size="46" :radius="9" />
-            <div class="dl-info">
-              <div class="dl-title ellipsis">{{ rec.track.title }}</div>
-              <div class="dl-sub ellipsis">
-                {{ rec.track.artist }} · {{ getPlatformLabel(rec.track.platform) }}
-              </div>
-              <div
-                v-if="rec.status === 'done' && rec.savedPath"
-                class="dl-path ellipsis"
-                :title="rec.savedPath"
-              >
-                本地文件：{{ rec.savedPath }}
-              </div>
-              <div v-else-if="rec.status === 'error'" class="dl-err">
-                失败原因：{{ rec.error || '未知错误' }}
-              </div>
-              <div v-else-if="rec.status === 'cancelled'" class="dl-cancelled">
-                {{ rec.error || '下载已取消并清理临时文件' }}
-              </div>
-            </div>
-
-            <span
-              class="badge"
-              :class="
-                rec.status === 'done'
-                  ? 'badge-success'
-                  : rec.status === 'error'
-                    ? 'badge-danger'
-                    : rec.status === 'cancelled'
-                      ? 'badge-warning'
-                      : 'badge-accent'
-              "
-            >
-              {{
-                rec.status === 'done'
-                  ? '已完成'
-                  : rec.status === 'error'
-                    ? '下载失败'
-                    : rec.status === 'cancelled'
-                      ? '已取消'
-                      : rec.cancelling
-                        ? '取消中…'
-                        : '下载中…'
-              }}
-            </span>
-
-            <div class="dl-actions">
-              <button
-                v-if="rec.status === 'downloading'"
-                type="button"
-                class="btn btn-danger btn-sm"
-                :disabled="rec.cancelling || !rec.transferId"
-                @click="cancelDownloadTask(rec.id)"
-              >
-                {{ rec.cancelling ? '取消中…' : '取消下载' }}
-              </button>
-
-              <button
-                v-if="rec.status === 'done' && rec.savedPath"
-                type="button"
-                class="btn btn-tonal btn-sm"
-                @click="playDownloadedRecord(rec)"
-              >
-                <Icons name="play" :size="13" />
-                本地播放
-              </button>
-
-              <button
-                v-if="
-                  (rec.status === 'error' || rec.status === 'cancelled') &&
-                  !isXimalayaPlatform(rec.track.platform)
-                "
-                type="button"
-                class="btn btn-outline btn-sm"
-                @click="requestDownloadTrack(rec.track)"
-              >
-                {{ rec.status === 'cancelled' ? '重新下载' : '重试' }}
-              </button>
-
-              <button
-                type="button"
-                class="btn-icon"
-                title="移除记录"
-                :disabled="rec.status === 'downloading'"
-                @click="removeDownloadRecord(rec.id)"
-              >
-                <Icons name="trash" :size="15" />
-              </button>
-            </div>
-          </div>
-        </div>
-        <div v-else class="empty-box card-subtle">
-          {{
-            filterQuery
-              ? `未找到与「${filterQuery}」匹配的下载记录。`
-              : '暂无下载记录。可在搜索结果、歌单列表或底部播放栏点击下载按钮保存歌曲，或点击上方「打开下载目录」查看已存文件。'
           }}
         </div>
       </div>
@@ -1023,38 +792,12 @@ onMounted(() => {
               <button
                 type="button"
                 class="btn-icon"
-                title="添加到歌单"
-                @click="appStore.addToPlaylistTracks = [track]"
-              >
-                <Icons name="playlist-add" :size="15" />
-              </button>
-              <button
-                type="button"
-                class="btn-icon"
                 title="加入播放队列"
                 @click="enqueueTrack(track)"
               >
                 <Icons name="queue" :size="15" />
               </button>
-              <button
-                v-if="!isXimalayaPlatform(track.platform)"
-                type="button"
-                class="btn-icon"
-                title="下载"
-                @click="requestDownloadTrack(track)"
-              >
-                <Icons name="download" :size="15" />
-              </button>
-              <button
-                v-else
-                type="button"
-                class="btn-icon is-restricted"
-                disabled
-                title="喜马拉雅源因版权限制禁止下载"
-                aria-label="喜马拉雅源因版权限制禁止下载"
-              >
-                <Icons name="ban" :size="15" />
-              </button>
+              <TrackMenu :track="track" />
             </div>
           </div>
         </div>
@@ -1064,21 +807,19 @@ onMounted(() => {
       </div>
 
       <!-- ==================== E. 平台歌单 ==================== -->
-      <div v-else-if="activePlatformId && needsLogin" class="empty-box platform-login">
+      <div v-else-if="activePlatformId && needsLogin && specialPanel !== 'xm-resume'" class="empty-box platform-login">
         <p>登录{{ getPlatformLabel(activePlatformId) }}后即可同步{{ isXimalayaPlatform(activePlatformId) ? '专辑' : '歌单' }}</p>
         <button type="button" class="btn btn-primary btn-sm" @click="openAccountQrModal(activePlatformId)">
           扫码登录
         </button>
       </div>
       <div v-else-if="activePlatformId" class="shelf-body">
-        <!-- 平台专属子面板返回条 -->
         <div v-if="specialPanel" class="special-back-bar">
-          <button type="button" class="btn btn-outline btn-sm" @click="specialPanel = null">
-            <Icons name="chevron-left" :size="14" />
-            返回 {{ platformTabLabel(activePlatformId) }}
-          </button>
+          <span>{{ specialPanel === 'xm-liked' ? '收藏的声音' : specialPanel === 'xm-resume' ? '本机收听历史 · 断点续播' : sectionLabel(specialPanel) }}</span>
+          <button v-if="specialPanel === 'netease-albums'" type="button" class="btn btn-ghost btn-sm"
+            :disabled="albumState.loading" @click="loadAlbums(true)">刷新专辑</button>
           <button
-            v-if="specialPanel === 'netease-cloud'"
+            v-else-if="specialPanel === 'netease-cloud'"
             type="button"
             class="btn btn-ghost btn-sm"
             :disabled="cloudState.loading"
@@ -1183,9 +924,7 @@ onMounted(() => {
                   <button type="button" class="btn-icon" title="加入队列" @click="enqueueTrack(track)">
                     <Icons name="queue" :size="15" />
                   </button>
-                  <button type="button" class="btn-icon" title="下载" @click="requestDownloadTrack(track)">
-                    <Icons name="download" :size="15" />
-                  </button>
+                  <TrackMenu :track="track" />
                 </div>
               </div>
               <div v-if="cloudState.nextOffset != null" class="load-more-center">
@@ -1201,6 +940,22 @@ onMounted(() => {
             </div>
             <div v-else class="empty-box card-subtle">云盘中暂无曲目。</div>
           </template>
+        </template>
+
+        <template v-else-if="specialPanel === 'netease-albums'">
+          <div v-if="albumState.loading" class="empty-box card-subtle">正在加载专辑…</div>
+          <div v-else-if="albumState.error" class="sync-err-banner" role="alert">{{ albumState.error }}</div>
+          <div v-else-if="filteredAlbums.length" class="media-list">
+            <div v-for="album in filteredAlbums" :key="album.id" class="media-row"
+              @click="navigate({ name: 'album', platform: 'netease', id: album.id, titleHint: album.title, coverHint: album.cover })">
+              <CoverImage :src="album.cover" :alt="album.title" :size="48" :radius="10" />
+              <div class="media-row-meta">
+                <div class="media-row-title ellipsis">{{ album.title }}</div>
+                <div class="media-row-sub">{{ album.artist }} <span v-if="album.trackCount != null">{{ album.trackCount }} 首歌曲</span></div>
+              </div>
+            </div>
+          </div>
+          <div v-else class="empty-box card-subtle">{{ filterQuery ? '未找到匹配的专辑。' : '暂无收藏专辑。' }}</div>
         </template>
 
         <!-- E-2: 网易云关注歌手子视图 -->
@@ -1280,9 +1035,7 @@ onMounted(() => {
                   <button type="button" class="btn-icon" title="加入队列" @click="enqueueTrack(track)">
                     <Icons name="queue" :size="15" />
                   </button>
-                  <button type="button" class="btn-icon" title="下载" @click="requestDownloadTrack(track)">
-                    <Icons name="download" :size="15" />
-                  </button>
+                  <TrackMenu :track="track" />
                 </div>
               </div>
             </div>
@@ -1332,9 +1085,7 @@ onMounted(() => {
                   <button type="button" class="btn-icon" title="加入队列" @click="enqueueTrack(track)">
                     <Icons name="queue" :size="15" />
                   </button>
-                  <button type="button" class="btn-icon is-restricted" disabled title="喜马拉雅源禁止下载">
-                    <Icons name="ban" :size="15" />
-                  </button>
+                  <TrackMenu :track="track" />
                 </div>
               </div>
             </div>
@@ -1386,6 +1137,7 @@ onMounted(() => {
                 <template v-if="item.durationSec"> / {{ formatTime(item.durationSec) }}</template>
               </span>
               <button type="button" class="btn btn-tonal btn-sm">继续收听</button>
+              <TrackMenu :track="item.track" />
             </div>
           </div>
           <div v-else class="empty-box card-subtle">暂无喜马拉雅断点续播记录。</div>
@@ -1413,80 +1165,10 @@ onMounted(() => {
             class="sync-loading"
           >
             <Icons name="loader" :size="16" class="spin" />
-            <span>正在同步 {{ getPlatformLabel(activePlatformId) }} 歌单…</span>
+            <span>正在同步 {{ getPlatformLabel(activePlatformId) }} {{ activePlatformId === 'ximalaya' ? '专辑' : '歌单' }}…</span>
           </div>
 
           <div v-else class="media-list">
-            <!-- 平台专属快捷入口行（参考图二：网易云首行云盘） -->
-            <template v-if="activePlatformId === 'netease' && contentKind === 'playlist' && !normalizedQuery">
-              <div class="media-row" @click="openSpecialPanel('netease-cloud')">
-                <div class="special-row-cover is-cloud">
-                  <Icons name="cloud" :size="22" />
-                </div>
-                <div class="media-row-meta">
-                  <div class="media-row-title">云盘</div>
-                  <div class="media-row-sub">收听上传到网易云的音乐</div>
-                </div>
-                <Icons name="chevron-right" :size="16" class="row-chevron" />
-              </div>
-              <div class="media-row" @click="openSpecialPanel('netease-artists')">
-                <div class="special-row-cover">
-                  <Icons name="user" :size="20" />
-                </div>
-                <div class="media-row-meta">
-                  <div class="media-row-title">关注歌手</div>
-                  <div class="media-row-sub">查看已关注的网易云音乐人</div>
-                </div>
-                <Icons name="chevron-right" :size="16" class="row-chevron" />
-              </div>
-            </template>
-
-            <template v-else-if="activePlatformId === 'bilibili' && contentKind === 'playlist' && !normalizedQuery">
-              <div class="media-row" @click="openSpecialPanel('bili-watchlater')">
-                <div class="special-row-cover">
-                  <Icons name="clock" :size="20" />
-                </div>
-                <div class="media-row-meta">
-                  <div class="media-row-title">稍后再看</div>
-                  <div class="media-row-sub">收听已加入 B 站稍后再看的视频</div>
-                </div>
-                <Icons name="chevron-right" :size="16" class="row-chevron" />
-              </div>
-            </template>
-
-            <template v-else-if="activePlatformId === 'ximalaya' && !normalizedQuery">
-              <div class="media-row" @click="openSpecialPanel('xm-resume')">
-                <div class="special-row-cover">
-                  <Icons name="clock" :size="20" />
-                </div>
-                <div class="media-row-meta">
-                  <div class="media-row-title">断点续播</div>
-                  <div class="media-row-sub">{{ ximalayaResumeList.length }} 条续播记录</div>
-                </div>
-                <Icons name="chevron-right" :size="16" class="row-chevron" />
-              </div>
-              <div class="media-row" @click="openSpecialPanel('xm-liked')">
-                <div class="special-row-cover">
-                  <Icons name="heart" :size="20" />
-                </div>
-                <div class="media-row-meta">
-                  <div class="media-row-title">喜欢的声音</div>
-                  <div class="media-row-sub">查看喜马拉雅收藏的单集声音</div>
-                </div>
-                <Icons name="chevron-right" :size="16" class="row-chevron" />
-              </div>
-              <div class="media-row" @click="openSpecialPanel('xm-following')">
-                <div class="special-row-cover">
-                  <Icons name="user" :size="20" />
-                </div>
-                <div class="media-row-meta">
-                  <div class="media-row-title">关注主播</div>
-                  <div class="media-row-sub">浏览已关注的喜马拉雅主播</div>
-                </div>
-                <Icons name="chevron-right" :size="16" class="row-chevron" />
-              </div>
-            </template>
-
             <!-- 平台歌单/专辑条目（封面 / 名称 / 歌曲数，点击打开播放，支持固定到侧栏） -->
             <div
               v-for="pl in filteredPlatformItems"
@@ -1498,12 +1180,8 @@ onMounted(() => {
               <div class="media-row-meta">
                 <div class="media-row-title-line">
                   <span class="media-row-title ellipsis">{{ pl.title }}</span>
-                  <span
-                    v-if="kindLabel(pl.kind)"
-                    class="badge row-kind-badge"
-                    :class="pl.kind === 'liked' ? 'badge-danger' : ''"
-                  >
-                    {{ kindLabel(pl.kind) }}
+                  <span v-if="pl.kind === 'liked'" class="badge row-kind-badge badge-danger">
+                    {{ getPlatformLabel(pl.platform) }}喜欢
                   </span>
                 </div>
                 <div class="media-row-sub">
@@ -1531,8 +1209,8 @@ onMounted(() => {
             >
               {{
                 filterQuery
-                  ? `在 ${getPlatformLabel(activePlatformId)} 中未找到与「${filterQuery}」匹配的${contentKind === 'album' ? '专辑' : '歌单'}。`
-                  : `该账号暂无返回的${contentKind === 'album' ? '专辑' : '歌单'}。`
+                  ? `在「${sectionLabel(contentKind)}」中未找到与「${filterQuery}」匹配的内容。`
+                  : `「${sectionLabel(contentKind)}」暂无内容。`
               }}
             </div>
           </div>
@@ -1761,6 +1439,7 @@ onMounted(() => {
 }
 
 .kind-pills {
+  flex-wrap: wrap;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -1836,8 +1515,7 @@ onMounted(() => {
   background: var(--surface-hover);
 }
 
-.liked-row-cover,
-.special-row-cover {
+.liked-row-cover {
   width: 48px;
   height: 48px;
   border-radius: 10px;
@@ -1850,16 +1528,6 @@ onMounted(() => {
 .liked-row-cover {
   background: #E11D48;
   color: #ffffff;
-}
-
-.special-row-cover {
-  background: var(--color-muted);
-  color: var(--color-fg-muted);
-}
-
-.special-row-cover.is-cloud {
-  background: rgba(230, 73, 111, 0.14);
-  color: #e6496f;
 }
 
 .media-row-meta {
@@ -1889,11 +1557,6 @@ onMounted(() => {
 .row-kind-badge {
   font-size: 10.5px;
   padding: 1px 6px;
-}
-
-.row-chevron {
-  color: var(--color-fg-subtle);
-  flex-shrink: 0;
 }
 
 .media-row-ops {
@@ -2004,31 +1667,6 @@ onMounted(() => {
   font-size: 12px;
   color: var(--text-secondary);
   margin-top: 2px;
-}
-
-.dl-path {
-  font-size: 11.5px;
-  color: var(--text-muted);
-  margin-top: 3px;
-}
-
-.dl-err {
-  font-size: 12px;
-  color: var(--danger);
-  margin-top: 3px;
-}
-
-.dl-cancelled {
-  font-size: 12px;
-  color: var(--warning);
-  margin-top: 3px;
-}
-
-.dl-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
 }
 
 .load-more-center {

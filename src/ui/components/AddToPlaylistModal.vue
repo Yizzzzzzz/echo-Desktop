@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue';
 import { addNeteasePlaylistTracks } from '../../core';
 import {
+  addTracksToLiked,
   addTracksToPlaylist,
   appStore,
   createLocalPlaylist,
@@ -31,10 +32,17 @@ const neteaseCreatedPlaylists = computed(() => {
 
 function closeAddModal(): void {
   appStore.addToPlaylistTracks = null;
+  appStore.onAddedToLiked = null;
   newName.value = '';
   createError.value = '';
   remoteError.value = '';
   remoteBusyId.value = '';
+}
+
+function handleAddToLiked(): void {
+  if (!appStore.addToPlaylistTracks || !addTracksToLiked(appStore.addToPlaylistTracks)) return;
+  appStore.onAddedToLiked?.();
+  closeAddModal();
 }
 
 function closeCreateModal(): void {
@@ -86,8 +94,9 @@ function handleCreateAndAdd(): void {
 
 <template>
   <!-- 添加到歌单弹窗 -->
+  <Teleport v-if="appStore.addToPlaylistTracks" to="body">
   <div
-    v-if="appStore.addToPlaylistTracks"
+    style="z-index: 160"
     class="modal-backdrop"
     @click.self="closeAddModal"
   >
@@ -116,6 +125,12 @@ function handleCreateAndAdd(): void {
         </div>
         <p v-if="createError" class="field-error">{{ createError }}</p>
 
+        <button type="button" class="pl-pick-row" :disabled="!!remoteBusyId"
+          @click="handleAddToLiked">
+          <Icons name="heart-filled" :size="17" style="color: #e11d48" />
+          <span class="pl-pick-name">我喜欢</span>
+          <span class="badge tabular">{{ appStore.likedTracks.length }} 首</span>
+        </button>
         <div class="group-heading">本地自建歌单</div>
         <div class="pl-pick-list">
           <button
@@ -157,6 +172,7 @@ function handleCreateAndAdd(): void {
       </div>
     </div>
   </div>
+  </Teleport>
 
   <!-- 单独新建歌单弹窗 -->
   <div

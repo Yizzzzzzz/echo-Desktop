@@ -8,10 +8,10 @@ import {
   appStore,
   enqueueTrack,
   playTrackList,
-  requestDownloadTrack,
   trackKey,
 } from '../state/appStore';
 import { formatTime, toChineseError } from '../utils/format';
+import TrackMenu from './TrackMenu.vue';
 import Icons from './Icons.vue';
 
 const parts = ref<Track[]>([]);
@@ -103,14 +103,7 @@ watch(
               <button type="button" class="btn-icon" title="加入队列" @click="enqueueTrack(part)">
                 <Icons name="queue" :size="14" />
               </button>
-              <button
-                type="button"
-                class="btn-icon"
-                title="下载该分P"
-                @click="requestDownloadTrack(part)"
-              >
-                <Icons name="download" :size="14" />
-              </button>
+              <TrackMenu :track="part" />
             </div>
           </div>
         </template>

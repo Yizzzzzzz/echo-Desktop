@@ -333,8 +333,9 @@
 
   --dur-fast: 150ms;
   --dur-exit: 180ms;
-  --dur-rail: 260ms;
-  --dur-rail-fade: 160ms;
+  --dur-rail: 340ms;
+  --dur-rail-fade: 220ms;
+  --dur-rail-fade-out: 160ms;
   --dur-medium: 240ms;
   --dur-slow: 420ms;
 
@@ -508,7 +509,7 @@ a {
 }
 
 .view-stage {
-  animation: viewEnter 180ms var(--ease-standard);
+  animation: viewEnter var(--dur-medium) var(--ease-emphasized-decel);
 }
 
 @keyframes viewEnter {
@@ -928,9 +929,11 @@ a {
   :root {
     --dur-rail: 0.01ms;
     --dur-rail-fade: 0.01ms;
+    --dur-rail-fade-out: 0.01ms;
     --dur-fast: 0.01ms;
     --dur-exit: 0.01ms;
     --dur-medium: 0.01ms;
+    --dur-slow: 0.01ms;
   }
   *,
   *::before,
@@ -946,9 +949,11 @@ a {
 :root[data-reduced-motion='true'] {
   --dur-rail: 0.01ms;
   --dur-rail-fade: 0.01ms;
+  --dur-rail-fade-out: 0.01ms;
   --dur-fast: 0.01ms;
   --dur-exit: 0.01ms;
   --dur-medium: 0.01ms;
+  --dur-slow: 0.01ms;
 }
 
 :root[data-reduced-motion='true'] *,

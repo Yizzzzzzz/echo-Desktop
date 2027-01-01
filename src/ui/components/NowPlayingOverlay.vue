@@ -8,9 +8,11 @@ import { computed, nextTick, ref, watch } from 'vue';
 import { fetchLyrics, player, resolveTrack, type LyricLine } from '../../core';
 import {
   appStore,
+  openTrackPlaylistModal,
   broadcastTogetherState,
   isTrackLiked,
   navigate,
+  isTrackDownloading,
   requestDownloadTrack,
   showToast,
   toggleLikeTrack,
@@ -27,6 +29,7 @@ import {
 } from '../utils/format';
 import CoverImage from './CoverImage.vue';
 import Icons from './Icons.vue';
+import VolumeControl from './VolumeControl.vue';
 import MoodProgressBar from './MoodProgressBar.vue';
 import WindowControls from './WindowControls.vue';
 
@@ -321,6 +324,16 @@ watch(
             <button
               type="button"
               class="np-action-pill"
+              title="播放队列"
+              aria-label="播放队列"
+              @click="appStore.queueOpen = !appStore.queueOpen"
+            >
+              <Icons name="queue" :size="15" />
+              <span>播放队列</span>
+            </button>
+            <button
+              type="button"
+              class="np-action-pill"
               :class="{ liked: isTrackLiked(current) }"
               @click="toggleLikeTrack(current)"
             >
@@ -331,7 +344,7 @@ watch(
             <button
               type="button"
               class="np-action-pill"
-              @click="appStore.addToPlaylistTracks = [current]"
+              @click="openTrackPlaylistModal(current)"
             >
               <Icons name="playlist-add" :size="15" />
               <span>加入歌单</span>
@@ -362,6 +375,7 @@ watch(
               v-if="!isXimalaya"
               type="button"
               class="np-action-pill"
+              :disabled="isTrackDownloading(current)"
               title="下载到本地"
               @click="requestDownloadTrack(current)"
             >
@@ -444,15 +458,13 @@ watch(
       <!-- 底部播放控制条 -->
       <footer class="np-footer">
         <div class="np-progress-row">
-          <span class="np-time tabular">{{ formatTime(player.state.positionSec) }}</span>
           <MoodProgressBar
             :track="current"
             :position-sec="player.state.positionSec"
             :duration-sec="player.state.durationSec"
-            :on-dark-surface="appStore.effectiveDark"
+            :loading="player.state.loading"
             @seek="handleSeek"
           />
-          <span class="np-time tabular">{{ formatTime(player.state.durationSec) }}</span>
         </div>
 
         <div class="np-controls">
@@ -475,15 +487,7 @@ watch(
           <button type="button" class="np-icon-btn" title="下一首" aria-label="下一首" @click="handleNext">
             <Icons name="next" :size="22" />
           </button>
-          <button
-            type="button"
-            class="np-icon-btn"
-            title="播放队列"
-            aria-label="播放队列"
-            @click="appStore.queueOpen = !appStore.queueOpen"
-          >
-            <Icons name="queue" :size="20" />
-          </button>
+          <VolumeControl />
         </div>
       </footer>
     </section>
@@ -827,19 +831,6 @@ watch(
   display: flex;
   flex-direction: column;
   gap: 10px;
-}
-
-.np-progress-row {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-.np-time {
-  font-size: 12px;
-  color: var(--color-fg-muted);
-  min-width: 44px;
-  text-align: center;
 }
 
 .np-controls {

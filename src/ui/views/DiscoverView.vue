@@ -28,12 +28,12 @@ import {
   navigate,
   playTrackList,
   replaceCurrentRoute,
-  requestDownloadTrack,
   toggleLikeTrack,
   trackKey,
 } from '../state/appStore';
 import { formatPlayCount, formatTime, toChineseError } from '../utils/format';
 import CoverImage from '../components/CoverImage.vue';
+import TrackMenu from '../components/TrackMenu.vue';
 import Icons from '../components/Icons.vue';
 
 type TagCategoryId = 'recommend' | 'language' | 'style' | 'scene' | 'mood' | 'theme';
@@ -536,9 +536,7 @@ onMounted(() => {
               <button type="button" class="btn-icon" title="加入队列" @click="enqueueTrack(track)">
                 <Icons name="queue" :size="14" />
               </button>
-              <button type="button" class="btn-icon" title="下载" @click="requestDownloadTrack(track)">
-                <Icons name="download" :size="14" />
-              </button>
+              <TrackMenu :track="track" />
             </div>
           </div>
         </div>
@@ -681,6 +679,7 @@ onMounted(() => {
               <button type="button" class="btn-icon" title="加入队列" @click="enqueueTrack(track)">
                 <Icons name="queue" :size="14" />
               </button>
+              <TrackMenu :track="track" />
             </div>
           </div>
         </div>

@@ -1,325 +1,212 @@
 <script setup lang="ts">
-/**
- * 情绪进度条与高潮标记占位组件
- * 对照安卓 MoodPalette / 0.4.18 高潮鼓起段与 iOS MoodProgressRendering：
- * - 未播高潮段微弱鼓起并显情绪色，已播段平顺着色
- * - 点击高潮标记直接跳转至该段高潮起点
- * - 悬停显示精确时间与情绪占位标签
- */
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import type { Track } from '../../core';
 import { appStore } from '../state/appStore';
 import { formatTime } from '../utils/format';
-import { buildMoodProgressPreview } from '../utils/moodProgress';
+import { buildMoodProgressPreview, swellContour, type MoodDefinition } from '../utils/moodProgress';
 
-const props = withDefaults(
-  defineProps<{
-    track?: Track;
-    positionSec: number;
-    durationSec: number;
-    compact?: boolean;
-    onDarkSurface?: boolean;
-  }>(),
-  {
-    compact: false,
-    onDarkSurface: false,
-  },
-);
-
-const emit = defineEmits<{
-  seek: [sec: number];
+const props = defineProps<{
+  track?: Track;
+  positionSec: number;
+  durationSec: number;
+  compact?: boolean;
+  loading?: boolean;
 }>();
+const emit = defineEmits<{ seek: [sec: number] }>();
 
-const barRef = ref<HTMLElement | null>(null);
-const dragging = ref(false);
+const barRef = ref<HTMLElement>();
 const hoverFrac = ref<number | null>(null);
 const dragFrac = ref<number | null>(null);
+let pointerId: number | null = null;
+let startX = 0;
+let moved = false;
 
-const effectiveDark = computed(() => props.onDarkSurface || appStore.effectiveDark);
+const duration = computed(() => Number.isFinite(props.durationSec) ? Math.max(0, props.durationSec) : 0);
+const clamp = (value: number) => Math.max(0, Math.min(1, value));
+const progress = computed(() => dragFrac.value ?? (duration.value ? clamp(props.positionSec / duration.value) : 0));
+const displayTime = computed(() => dragFrac.value === null ? props.positionSec : dragFrac.value * duration.value);
+const preview = computed(() => appStore.settings.moodProgressEnabled
+  ? buildMoodProgressPreview(props.track, duration.value) : null);
 
-const progressFrac = computed(() => {
-  if (dragFrac.value !== null) return dragFrac.value;
-  if (!props.durationSec || props.durationSec <= 0) return 0;
-  return Math.max(0, Math.min(1, props.positionSec / props.durationSec));
+const trackStyle = computed(() => {
+  if (!preview.value) return {};
+  const { primary, secondary, spans } = preview.value;
+  const color = (mood: MoodDefinition) => appStore.effectiveDark ? mood.darkColor : mood.lightColor;
+  const stops = [...spans].sort((a, b) => a.startFrac - b.startFrac).map(span =>
+    `var(--idle) ${span.startFrac * 100}%, ${color(span.isPrimary ? primary : secondary)} ${span.peakFrac * 100}%, var(--idle) ${span.endFrac * 100}%`);
+  return {
+    clipPath: swellContour(spans),
+    '--played': `linear-gradient(to right, ${color(secondary)}, ${color(primary)})`,
+    '--unplayed': `linear-gradient(to right, ${stops.join(', ')})`,
+  };
 });
 
-const moodPreview = computed(() => {
-  if (!appStore.settings.moodProgressEnabled) return null;
-  return buildMoodProgressPreview(props.track, props.durationSec);
-});
-
-const primaryColor = computed(() => {
-  if (!moodPreview.value) return 'var(--accent)';
-  return effectiveDark.value ? moodPreview.value.primary.darkColor : moodPreview.value.primary.lightColor;
-});
-
-const secondaryColor = computed(() => {
-  if (!moodPreview.value) return 'var(--accent)';
-  return effectiveDark.value ? moodPreview.value.secondary.darkColor : moodPreview.value.secondary.lightColor;
-});
-
-const hoveredSpan = computed(() => {
-  if (hoverFrac.value === null || !moodPreview.value) return null;
-  const f = hoverFrac.value;
-  return moodPreview.value.spans.find((s) => f >= s.startFrac && f <= s.endFrac) ?? null;
-});
-
-function calcFrac(clientX: number): number {
-  const el = barRef.value;
-  if (!el) return 0;
-  const rect = el.getBoundingClientRect();
-  if (rect.width <= 0) return 0;
-  return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+function spanAt(fraction: number) {
+  return preview.value?.spans.find(s => fraction >= s.startFrac && fraction <= s.endFrac);
 }
 
-function onPointerDown(e: PointerEvent): void {
-  if (!props.durationSec || props.durationSec <= 0) return;
-  dragging.value = true;
-  dragFrac.value = calcFrac(e.clientX);
-  (e.currentTarget as HTMLElement)?.setPointerCapture?.(e.pointerId);
+function fraction(clientX: number) {
+  const rect = barRef.value!.getBoundingClientRect();
+  return rect.width ? clamp((clientX - rect.left) / rect.width) : 0;
 }
 
-function onPointerMove(e: PointerEvent): void {
-  const frac = calcFrac(e.clientX);
-  hoverFrac.value = frac;
-  if (dragging.value) {
-    dragFrac.value = frac;
+function startDrag(event: PointerEvent) {
+  if (!duration.value || event.button !== 0 || pointerId !== null) return;
+  pointerId = event.pointerId;
+  startX = event.clientX;
+  moved = false;
+  barRef.value?.setPointerCapture(pointerId);
+  dragFrac.value = hoverFrac.value = fraction(startX);
+}
+
+function move(event: PointerEvent) {
+  if (!duration.value || (pointerId !== null && pointerId !== event.pointerId)) return;
+  hoverFrac.value = fraction(event.clientX);
+  if (pointerId !== null) {
+    moved ||= Math.abs(event.clientX - startX) > 3;
+    dragFrac.value = hoverFrac.value;
   }
 }
 
-function onPointerUp(e: PointerEvent): void {
-  if (!dragging.value) return;
-  const frac = calcFrac(e.clientX);
-  dragging.value = false;
-  dragFrac.value = null;
-  if (props.durationSec > 0) {
-    emit('seek', frac * props.durationSec);
-  }
+function reset() {
+  pointerId = null;
+  dragFrac.value = hoverFrac.value = null;
 }
 
-function onPointerLeave(): void {
-  if (!dragging.value) hoverFrac.value = null;
+function finish(event: PointerEvent) {
+  if (pointerId !== event.pointerId) return;
+  const f = fraction(event.clientX);
+  // 点击高潮跳到起点，从高潮内开始拖动仍能精确定位。
+  const tap = !moved && Math.abs(event.clientX - startX) <= 3;
+  reset();
+  if (duration.value) emit('seek', (tap ? spanAt(f)?.startSec : undefined) ?? f * duration.value);
 }
 
-function jumpToChorus(startSec: number, e: MouseEvent): void {
-  e.stopPropagation();
-  if (props.durationSec > 0) {
-    emit('seek', startSec);
-  }
+function keyboardSeek(event: KeyboardEvent) {
+  if (!duration.value || pointerId !== null) return;
+  const targets: Record<string, number> = {
+    ArrowLeft: props.positionSec - 5, ArrowRight: props.positionSec + 5,
+    Home: 0, End: duration.value,
+  };
+  if (!Object.hasOwn(targets, event.key)) return;
+  event.preventDefault();
+  emit('seek', Math.max(0, Math.min(duration.value, targets[event.key])));
 }
+
+watch(() => props.track?.id, reset);
 </script>
 
 <template>
   <div
-    ref="barRef"
-    class="mood-progress"
-    :class="{ compact, 'on-dark': onDarkSurface, disabled: !durationSec }"
-    role="slider"
-    :aria-label="'播放进度'"
-    :aria-valuemin="0"
-    :aria-valuemax="Math.round(durationSec || 0)"
-    :aria-valuenow="Math.round(positionSec || 0)"
-    @pointerdown="onPointerDown"
-    @pointermove="onPointerMove"
-    @pointerup="onPointerUp"
-    @pointerleave="onPointerLeave"
+    ref="barRef" class="mood-progress"
+    :class="{ compact, dragging: dragFrac !== null, disabled: !duration, loading }"
+    :style="{ '--progress': progress * 100 + '%' }"
+    role="slider" aria-label="播放进度" :tabindex="duration ? 0 : -1"
+    :aria-disabled="!duration" :aria-valuemin="0" :aria-valuemax="Math.round(duration)"
+    :aria-valuenow="Math.round(displayTime)" :aria-valuetext="formatTime(displayTime)"
+    @pointerdown="startDrag" @pointermove="move" @pointerup="finish"
+    @pointercancel="reset" @lostpointercapture="reset"
+    @pointerleave="pointerId === null && (hoverFrac = null)" @keydown="keyboardSeek"
   >
-    <!-- 悬停提示 -->
     <div
-      v-if="hoverFrac !== null && durationSec > 0"
-      class="mood-tooltip"
-      :style="{ left: `${Math.max(4, Math.min(96, hoverFrac * 100))}%` }"
+      v-if="hoverFrac !== null && duration" class="mood-tooltip"
+      :style="{ left: `clamp(84px, ${hoverFrac * 100}%, 100% - 84px)` }"
     >
-      <span>{{ formatTime(hoverFrac * durationSec) }}</span>
-      <span v-if="hoveredSpan && moodPreview" class="mood-tooltip-tag">
-        · {{ hoveredSpan.isPrimary ? '主高潮' : '高潮段' }}（{{ moodPreview.primary.label }}占位）
-      </span>
-      <span v-else-if="moodPreview" class="mood-tooltip-tag">
-        · {{ moodPreview.primary.label }}（占位）
-      </span>
-    </div>
-
-    <!-- 基础轨道 -->
-    <div class="mood-track">
-      <!-- 未播高潮鼓起段（情绪占位预览） -->
-      <template v-if="moodPreview">
-        <button
-          v-for="(span, idx) in moodPreview.spans"
-          :key="idx"
-          type="button"
-          class="chorus-swell"
-          :class="{ primary: span.isPrimary }"
-          :title="`${span.isPrimary ? '主高潮' : '高潮段'} ${formatTime(span.startSec)} - ${formatTime(span.endSec)}（占位逻辑，点击跳转）`"
-          :style="{
-            left: `${span.startFrac * 100}%`,
-            width: `${(span.endFrac - span.startFrac) * 100}%`,
-            background: span.isPrimary
-              ? `linear-gradient(90deg, ${secondaryColor}, ${primaryColor})`
-              : primaryColor,
-          }"
-          @pointerdown.stop
-          @click="jumpToChorus(span.startSec, $event)"
-        />
+      {{ formatTime(hoverFrac * duration) }}
+      <template v-if="preview">
+        · {{ spanAt(hoverFrac) ? (spanAt(hoverFrac)?.isPrimary ? '主高潮' : '高潮') : preview.primary.label }}（占位）
       </template>
-
-      <!-- 已播放进度条 -->
-      <div
-        class="mood-fill"
-        :style="{
-          width: `${progressFrac * 100}%`,
-          background: moodPreview
-            ? `linear-gradient(90deg, ${secondaryColor}, ${primaryColor})`
-            : 'var(--accent)',
-        }"
-      />
-
-      <!-- 高潮起点小圆点标记 -->
-      <template v-if="moodPreview">
-        <span
-          v-for="(span, idx) in moodPreview.spans"
-          :key="`dot-${idx}`"
-          class="chorus-dot"
-          :class="{ primary: span.isPrimary }"
-          :style="{
-            left: `${span.startFrac * 100}%`,
-            background: primaryColor,
-          }"
-        />
-      </template>
-
-      <!-- 拖拽圆点 -->
-      <div
-        v-if="durationSec > 0"
-        class="mood-thumb"
-        :style="{
-          left: `${progressFrac * 100}%`,
-          background: primaryColor,
-        }"
-      />
     </div>
+    <div class="mood-track" :class="{ swell: preview }" :style="trackStyle" />
+    <div v-if="duration" class="mood-thumb" />
+  </div>
+  <div v-if="!compact" class="times tabular">
+    <span>{{ formatTime(displayTime) }}</span>
+    <span>-{{ formatTime(Math.max(0, duration - displayTime)) }}</span>
   </div>
 </template>
 
 <style scoped>
 .mood-progress {
+  --thickness: 4px;
+  --idle: color-mix(in srgb, var(--color-fg) 18%, transparent);
+  --played: color-mix(in srgb, var(--color-fg) 92%, transparent);
   position: relative;
-  width: 100%;
-  height: 18px;
+  height: 32px;
   display: flex;
   align-items: center;
   cursor: pointer;
   touch-action: none;
+  user-select: none;
 }
-
-.mood-progress.compact {
-  height: 12px;
-}
-
-.mood-progress.disabled {
+.compact { height: 24px; }
+.disabled {
+  --idle: color-mix(in srgb, var(--color-fg) 10%, transparent);
   cursor: default;
 }
-
+.mood-progress:not(.disabled):is(:hover, :focus-visible) { --thickness: 6px; }
+.mood-progress.dragging:not(.disabled) { --thickness: 7px; }
 .mood-track {
   position: relative;
   width: 100%;
-  height: 4px;
-  border-radius: 999px;
-  background: var(--surface-high);
-  transition: height 0.14s ease;
+  height: var(--thickness);
+  border-radius: 99px;
+  background: var(--unplayed, var(--idle));
+  transition: height var(--dur-fast) ease;
+  overflow: hidden;
 }
-
-.mood-progress.on-dark .mood-track {
-  background: rgba(255, 255, 255, 0.22);
-}
-
-.mood-progress:hover .mood-track {
-  height: 6px;
-}
-
-.mood-fill {
+.mood-track.swell { height: calc(var(--thickness) + 6.4px); }
+.mood-track::before, .loading .mood-track::after {
+  content: '';
   position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  border-radius: 999px;
-  pointer-events: none;
+  inset: 0;
+  background: var(--played);
+  clip-path: inset(0 calc(100% - var(--progress)) 0 0);
 }
-
-.chorus-swell {
-  position: absolute;
-  bottom: 0;
-  height: 8px;
-  border-radius: 999px 999px 2px 2px;
-  opacity: 0.42;
-  transition: height 0.14s ease, opacity 0.14s ease;
-  cursor: pointer;
+.loading .mood-track::after {
+  background: linear-gradient(90deg, transparent 35%, var(--color-fg) 50%, transparent 65%);
+  clip-path: none;
+  opacity: .32;
+  animation: waiting 1.4s linear infinite;
 }
-
-.chorus-swell.primary {
-  height: 10px;
-  opacity: 0.56;
+@keyframes waiting {
+  from { transform: translateX(-70%); }
+  to { transform: translateX(70%); }
 }
-
-.mood-progress:hover .chorus-swell {
-  opacity: 0.72;
-}
-
-.mood-progress:hover .chorus-swell.primary {
-  height: 12px;
-  opacity: 0.85;
-}
-
-.chorus-dot {
-  position: absolute;
-  top: 50%;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  transform: translate(-50%, -50%);
-  box-shadow: 0 0 0 1.5px var(--bg-elevated);
-  pointer-events: none;
-  opacity: 0.9;
-}
-
-.chorus-dot.primary {
-  width: 7px;
-  height: 7px;
-}
-
 .mood-thumb {
   position: absolute;
-  top: 50%;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  transform: translate(-50%, -50%) scale(0);
-  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.35);
-  transition: transform 0.14s ease;
+  left: clamp(2px, var(--progress), 100% - 2px);
+  width: 4px;
+  height: 20px;
+  border-radius: 2px;
+  background: var(--accent);
+  transform: translateX(-50%);
+  opacity: 0;
+  transition: opacity var(--dur-fast), height var(--dur-fast);
   pointer-events: none;
 }
-
-.mood-progress:hover .mood-thumb {
-  transform: translate(-50%, -50%) scale(1);
+.mood-progress:is(:hover, :focus-visible, .dragging) .mood-thumb { opacity: 1; }
+.dragging .mood-thumb { height: 28px; }
+.times {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--color-fg-muted);
 }
-
+.dragging + .times span:first-child { color: var(--color-fg); }
 .mood-tooltip {
   position: absolute;
-  bottom: 18px;
+  bottom: calc(50% + 18px);
   transform: translateX(-50%);
   padding: 3px 8px;
   border-radius: 6px;
   background: var(--bg-elevated);
-  color: var(--text);
-  border: 1px solid var(--border-strong);
-  box-shadow: var(--shadow-sm);
-  font-size: 11.5px;
+  color: var(--color-fg);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-dropdown);
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   pointer-events: none;
-  z-index: 10;
-}
-
-.mood-tooltip-tag {
-  color: var(--text-secondary);
 }
 </style>

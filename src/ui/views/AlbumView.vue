@@ -12,13 +12,13 @@ import {
   isTrackLiked,
   navigate,
   playTrackList,
-  requestDownloadTrack,
   toggleLikeTrack,
   toggleNeteaseRemoteLike,
   trackKey,
 } from '../state/appStore';
 import { formatTime, toChineseError } from '../utils/format';
 import CoverImage from '../components/CoverImage.vue';
+import TrackMenu from '../components/TrackMenu.vue';
 import Icons from '../components/Icons.vue';
 
 const route = computed(() => currentRoute());
@@ -162,25 +162,10 @@ watch(
             >
               <Icons :name="isTrackLiked(track) ? 'heart-filled' : 'heart'" :size="15" />
             </button>
-            <button
-              type="button"
-              class="btn-icon"
-              title="添加到歌单"
-              @click="appStore.addToPlaylistTracks = [track]"
-            >
-              <Icons name="playlist-add" :size="15" />
-            </button>
             <button type="button" class="btn-icon" title="加入队列" @click="enqueueTrack(track)">
               <Icons name="queue" :size="15" />
             </button>
-            <button
-              type="button"
-              class="btn-icon"
-              title="下载"
-              @click="requestDownloadTrack(track)"
-            >
-              <Icons name="download" :size="15" />
-            </button>
+            <TrackMenu :track="track" />
           </div>
         </div>
       </div>

@@ -51,7 +51,8 @@ import {
   toChineseError,
 } from '../utils/format';
 
-export type GlassThemeId = 'midnight' | 'oled' | 'light';
+import { closeDecision, resolveTheme, themePreference, type CloseMode, type GlassThemeId, type ColorModePref } from '../../core/desktop';
+export type { GlassThemeId, ColorModePref };
 
 export type ThemePresetId =
   | 'echoDefault'
@@ -62,7 +63,6 @@ export type ThemePresetId =
   | 'deepBlack'
   | 'wisteria';
 
-export type ColorModePref = 'system' | 'light' | 'dark';
 export type AudioQualityPref = 'standard' | 'high' | 'very-high' | 'lossless';
 
 export interface GlassThemeMeta {
@@ -75,7 +75,7 @@ export interface GlassThemeMeta {
 export const GLASS_THEMES: GlassThemeMeta[] = [
   {
     id: 'midnight',
-    name: '午夜深色（推荐）',
+    name: '午夜深色',
     desc: '沉静纯色暗面与克制对比，长时间聆听舒适聚焦',
     swatches: ['#111318', '#1A1E29', '#22C55E'],
   },
@@ -120,9 +120,14 @@ export interface RemotePlaylistRef {
   syncedKind?: AccountPlaylist['kind'];
 }
 
+export type LibrarySection = AccountPlaylist['kind'] | 'playlist' | 'album'
+  | 'netease-cloud' | 'netease-artists' | 'netease-albums' | 'bili-watchlater'
+  | 'xm-liked' | 'xm-following' | 'xm-resume';
+
 export type RouteTarget =
   | { name: 'home' }
-  | { name: 'library'; tab?: string }
+  | { name: 'library'; tab?: string; section?: LibrarySection }
+  | { name: 'downloads' }
   | { name: 'liked' }
   | { name: 'playlist'; playlistId: string }
   | { name: 'remote-playlist'; playlist: RemotePlaylistRef }
@@ -204,6 +209,7 @@ export interface TogetherMember {
 }
 
 interface PersistedSettings {
+  closeMode: CloseMode;
   glassTheme: GlassThemeId;
   colorMode: ColorModePref;
   themePreset: ThemePresetId;
@@ -235,7 +241,8 @@ const KEYS = {
 
 const DEFAULT_SETTINGS: PersistedSettings = {
   glassTheme: 'midnight',
-  colorMode: 'dark',
+  colorMode: 'system',
+  closeMode: 'ask',
   themePreset: 'echoDefault',
   coverAccentEnabled: true,
   moodProgressEnabled: true,
@@ -256,10 +263,8 @@ function loadInitialSettings(): PersistedSettings {
     ...DEFAULT_SETTINGS,
     ...saved,
   };
-  // Migrate older persisted settings seamlessly to default Midnight glass theme
-  if (!saved.glassTheme) {
-    merged.glassTheme = saved.colorMode === 'light' ? 'light' : 'midnight';
-  }
+  Object.assign(merged, themePreference(saved));
+  merged.closeMode = closeDecision(saved.closeMode);
   if (!saved.themePreset) {
     merged.themePreset = 'echoDefault';
   }
@@ -322,6 +327,7 @@ export const appStore = reactive({
   qrModalPlatform: null as PlatformId | null,
   qrModalForceRescan: false,
   addToPlaylistTracks: null as Track[] | null,
+  onAddedToLiked: null as (() => void) | null,
   createPlaylistModalOpen: false,
   biliPartsModal: null as { bvid: string; title: string } | null,
 
@@ -475,16 +481,9 @@ function persistSettings(): void {
   persistLocal(() => saveJSON(KEYS.settings, appStore.settings));
 }
 
-function resolveEffectiveGlassTheme(): GlassThemeId {
-  if (appStore.settings.colorMode === 'system') {
-    if (typeof window !== 'undefined' && window.matchMedia) {
-      const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-      if (!prefersDark) return 'light';
-      return appStore.settings.glassTheme === 'oled' ? 'oled' : 'midnight';
-    }
-    return 'midnight';
-  }
-  return appStore.settings.glassTheme;
+export function resolveEffectiveGlassTheme(): GlassThemeId {
+  const dark = typeof window === 'undefined' || (window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? true);
+  return resolveTheme(appStore.settings.colorMode, appStore.settings.glassTheme, dark);
 }
 
 function computeDarkMode(): boolean {
@@ -968,6 +967,29 @@ export function isTrackLiked(track: Track | undefined | null): boolean {
   return appStore.likedTracks.some((t) => trackKey(t) === k);
 }
 
+export function openTrackPlaylistModal(track: Track): void {
+  appStore.onAddedToLiked = null;
+  appStore.addToPlaylistTracks = [track];
+}
+
+export function addTracksToLiked(tracks: Track[]): boolean {
+  const seen = new Set(appStore.likedTracks.map(trackKey));
+  const additions: Track[] = [];
+  for (const track of tracks) {
+    const key = trackKey(track);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    additions.push({ ...track });
+  }
+  if (!additions.length) {
+    showToast('所选歌曲已在「我喜欢」中');
+    return true;
+  }
+  if (!saveLibrary('likedTracks', [...additions, ...appStore.likedTracks])) return false;
+  showToast(`已添加 ${additions.length} 首歌曲到「我喜欢」`, 'success');
+  return true;
+}
+
 export function toggleLikeTrack(track: Track): void {
   const k = trackKey(track);
   const idx = appStore.likedTracks.findIndex((t) => trackKey(t) === k);
@@ -1061,6 +1083,13 @@ export function removeTracksFromPlaylist(playlistId: string, trackKeys: Set<stri
   if (!replacePlaylist(target, { tracks })) return;
   const removed = before - tracks.length;
   if (removed > 0) showToast(`已从歌单移除 ${removed} 首曲目`, 'info');
+}
+
+export function isPlatformLikedPlaylist(item: RemotePlaylistRef): boolean {
+  if (item.syncedKind) return item.syncedKind === 'liked';
+  return !!appStore.syncedPlaylists[item.platform]?.items.some(
+    p => p.kind === 'liked' && p.id === item.id,
+  );
 }
 
 export function isFavoritePlaylist(platform: PlatformId, id: string): boolean {
@@ -1188,12 +1217,17 @@ export function enqueueTrack(track: Track): void {
   showToast(`已将「${track.title}」加入播放队列`, 'success');
 }
 
+export function isTrackDownloading(track: Track): boolean {
+  const key = trackKey(track);
+  return appStore.downloads.some(d => d.status === 'downloading' && trackKey(d.track) === key);
+}
+
 export async function startDownloadTrack(track: Track, transferId?: string): Promise<void> {
   if (isXimalayaPlatform(track.platform)) {
     showToast('喜马拉雅节目禁止下载与本地音频缓存', 'error');
     return;
   }
-  if (appStore.downloads.some(d => d.status === 'downloading' && trackKey(d.track) === trackKey(track))) {
+  if (isTrackDownloading(track)) {
     showToast('该曲目正在下载', 'info');
     return;
   }

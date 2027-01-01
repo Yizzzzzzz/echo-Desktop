@@ -1,5 +1,6 @@
 import { accountGuard, wyAgent } from './credentials'
 import { clean, cover, form, json, query, type Row } from './http'
+import { eapi } from './signing'
 import { netease } from './netease'
 import { neteaseProfile } from './accounts'
 import { bili, biliHeaders, playlistTracks, tracks } from './search'
@@ -73,6 +74,31 @@ export async function neteaseAlbum(id: string): Promise<AlbumInfo & { tracks: Tr
   const r = await netease('v1/album/' + numeric(id), { n: '100000', s: '8' })
   return { ...wyAlbum(r.album), tracks: tracks('netease', array(r.songs)) }
 }
+// Android Mine uses the resource list's album page, separate from user playlists.
+export async function neteaseSavedAlbums(): Promise<AlbumInfo[]> {
+  const { auth, check } = accountGuard('netease')
+  const userId = numeric(String((await neteaseProfile()).userId))
+  check()
+  const path = '/eapi/mine/rn/resource/list'
+  const body = await eapi(path, {
+    userId, offset: '0', limit: '1000', pageType: '3', needRcmd: '0', isVistor: 'false', includeStarPodcast: 'true'
+  })
+  check()
+  const result = await json('https://interface3.music.163.com' + path, {
+    method: 'POST', body, redirect: false,
+    headers: { ...form, 'User-Agent': wyAgent, Cookie: auth, Referer: wy + '/' }
+  })
+  check()
+  if (+result.code !== 200) throw Error(result.message || '网易云专辑读取失败 ' + result.code)
+  const rows = array(result.data?.mainCollectInfo?.mineAllTabDto?.dataList)
+  return rows.flatMap(row => {
+    const info = row?.dataInfo
+    const album = info?.data
+    if (!(album?.id > 0) || !clean(album.name)) return []
+    return [wyAlbum({ ...album, picUrl: info.picUrl || album.picUrl })]
+  })
+}
+
 export async function neteaseFollowedArtists(offset = 0, limit = 50) {
   const r = await netease('artist/sublist', { offset: String(offset), limit: String(limit), total: 'true' }, true)
   return array(r.data).map(r => creator('netease', r))
