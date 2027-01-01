@@ -18,7 +18,7 @@ jobs:
         if: hashFiles('package-lock.json') == ''
         run: npm install --package-lock-only --ignore-scripts
       - run: npm ci
-      - run: python src-tauri/icons/generate.py
+      - run: python src-tauri/icons/generate.py src-tauri/icons/AppIcon-1024.png
       - run: npm test
       - run: npm run tauri build
       - uses: actions/upload-artifact@v4
