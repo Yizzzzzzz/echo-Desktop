@@ -2,7 +2,7 @@
 /**
  * 歌单 / 我喜欢的音乐 / 收藏歌单 / 喜马拉雅专辑详情页
  * - 喜马拉雅专辑拉取 ximalayaAlbumInfo（主播跳转、简介、曲目数），支持断点续播、正/倒序、跳集，禁止下载
- * - 网易云曲目支持同步远端红心（toggleNeteaseRemoteLike）；B站视频支持查看分P
+ * - 我喜欢与其他歌单均在操作列展示心形按钮（已喜欢红实心、取消带撤销提示）；B站视频支持查看分P
  */
 import { computed, nextTick, ref, watch } from 'vue';
 import {
@@ -20,31 +20,33 @@ import {
   getLatestXimalayaResumeForAlbum,
   getXimalayaResumeForTrack,
   isFavoritePlaylist,
-  isNeteaseRemoteLiked,
   isPlaylistPinned,
+  isTrackBlocked,
+  isTrackKeyLiked,
   isTrackLiked,
   navigate,
+  playShuffledTracks,
   playTrackList,
   removeTracksFromPlaylist,
   renameLocalPlaylist,
   showToast,
   toggleFavoritePlaylist,
   toggleLikeTrack,
-  toggleNeteaseRemoteLike,
   togglePinPlaylist,
   trackKey,
 } from '../state/appStore';
 import { confirmDialog } from '../state/dialog';
 import {
   formatTime,
+  getPlatformBadgeStyle,
   getPlatformLabel,
   isXimalayaPlatform,
   toChineseError,
 } from '../utils/format';
 import CoverImage from '../components/CoverImage.vue';
-import TrackMenu from '../components/TrackMenu.vue';
 import Icons from '../components/Icons.vue';
 import LocatePlayingButton from '../components/LocatePlayingButton.vue';
+import PlaylistTrackRow from '../components/PlaylistTrackRow.vue';
 
 const listContainerRef = ref<HTMLElement | null>(null);
 const filterQuery = ref('');
@@ -146,12 +148,39 @@ const ximalayaResumeCandidate = computed(() => {
   return candidates[0] ?? null;
 });
 
+const currentPlayingKey = computed(() => trackKey(player.state.current));
+
+const displayedRows = computed(() =>
+  displayedTracks.value.map((track, idx) => {
+    const key = trackKey(track);
+    return {
+      track,
+      idx,
+      key,
+      platformLabel: getPlatformLabel(track.platform),
+      platformBadgeStyle: getPlatformBadgeStyle(track.platform),
+      resumeSec: getXimalayaResumeForTrack(track)?.positionSec,
+    };
+  }),
+);
+
+const rowRemoveLabel = computed(() =>
+  mode.value === 'remote' ? undefined : mode.value === 'liked' ? '从我喜欢删除' : '从歌单删除',
+);
+
 const currentPlayingInVisible = computed(() => {
-  const cur = player.state.current;
-  if (!cur) return false;
-  const k = trackKey(cur);
-  return displayedTracks.value.some((t) => trackKey(t) === k);
+  const k = currentPlayingKey.value;
+  if (!k) return false;
+  return displayedRows.value.some((row) => row.key === k);
 });
+
+function handlePlayRow(idx: number): void {
+  void playTrackList(displayedTracks.value, idx);
+}
+
+function handleOpenBiliParts(track: Track): void {
+  appStore.biliPartsModal = { bvid: track.platformId, title: track.title };
+}
 
 async function loadRemoteTracks(): Promise<void> {
   if (route.value.name !== 'remote-playlist') return;
@@ -350,7 +379,11 @@ function openXmAnchor(): void {
 
       <div class="pl-header-info">
         <div class="pl-badges">
-          <span class="badge badge-accent">
+          <span
+            class="badge"
+            :class="mode === 'remote' ? 'badge-platform' : 'badge-accent'"
+            :style="mode === 'remote' ? getPlatformBadgeStyle(remoteRef?.platform) : undefined"
+          >
             {{
               mode === 'liked'
                 ? '我喜欢'
@@ -411,6 +444,17 @@ function openXmAnchor(): void {
           >
             <Icons name="play" :size="16" />
             {{ isXimalayaAlbum && ximalayaResumeCandidate ? '继续收听' : '播放全部' }}
+          </button>
+
+          <button
+            type="button"
+            class="btn btn-tonal"
+            :disabled="!displayedTracks.length"
+            title="随机打乱歌单并从任意一首开始播放"
+            @click="playShuffledTracks(displayedTracks)"
+          >
+            <Icons name="shuffle" :size="16" />
+            随机播放
           </button>
 
           <button
@@ -600,97 +644,39 @@ function openXmAnchor(): void {
         <span style="text-align: right">操作</span>
       </div>
 
-      <div
-        v-for="(track, idx) in displayedTracks"
-        :key="`${trackKey(track)}_${idx}`"
-        :data-track-key="trackKey(track)"
-        class="track-row"
-        :class="{
-          playing: trackKey(player.state.current) === trackKey(track),
-          'locate-flash': flashTrackId === trackKey(track),
-        }"
-        @dblclick="playTrackList(displayedTracks, idx)"
-      >
-        <div class="track-index">
-          <input
-            v-if="multiSelect"
-            type="checkbox"
-            :checked="selectedKeys.has(trackKey(track))"
-            @change="toggleSelectTrack(trackKey(track))"
-          />
-          <span v-else>{{ idx + 1 }}</span>
-        </div>
-
-        <CoverImage :src="track.cover" :alt="track.title" :size="42" :radius="8" />
-
-        <div
-          class="track-title-col"
-          @click="multiSelect ? toggleSelectTrack(trackKey(track)) : playTrackList(displayedTracks, idx)"
-        >
-          <div class="track-title ellipsis">
-            {{ track.title }}
-            <span
-              v-if="getXimalayaResumeForTrack(track)"
-              class="badge badge-accent"
-              style="margin-left: 6px"
-            >
-              已听至 {{ formatTime(getXimalayaResumeForTrack(track)?.positionSec) }}
-            </span>
-          </div>
-          <div class="track-artist ellipsis">{{ track.artist || '未知歌手' }}</div>
-        </div>
-
-        <div class="track-col-album ellipsis muted">{{ track.album || '—' }}</div>
-
-        <div class="track-col-platform">
-          <span class="badge">{{ getPlatformLabel(track.platform) }}</span>
-        </div>
-
-        <div class="muted tabular">{{ formatTime(track.durationSec) }}</div>
-
-        <div class="track-actions">
-          <button
-            v-if="track.platform === 'bilibili' && /^BV/i.test(track.platformId)"
-            type="button"
-            class="btn-icon"
-            title="查看视频分P"
-            @click="appStore.biliPartsModal = { bvid: track.platformId, title: track.title }"
-          >
-            <Icons name="layers" :size="15" />
-          </button>
-          <button
-            v-if="track.platform === 'netease' && appStore.accounts.netease?.cookie"
-            type="button"
-            class="btn-icon"
-            :class="{ active: isNeteaseRemoteLiked(track) }"
-            :title="isNeteaseRemoteLiked(track) ? '取消网易云红心（同步远端）' : '同步到网易云红心'"
-            @click="toggleNeteaseRemoteLike(track)"
-          >
-            <Icons name="cloud" :size="14" />
-          </button>
-          <button
-            v-if="mode !== 'liked'"
-            type="button"
-            class="btn-icon"
-            :class="{ active: isTrackLiked(track) }"
-            :title="isTrackLiked(track) ? '取消本地喜欢' : '加入本地喜欢'"
-            @click="toggleLikeTrack(track)"
-          >
-            <Icons :name="isTrackLiked(track) ? 'heart-filled' : 'heart'" :size="15" />
-          </button>
-          <button
-            type="button"
-            class="btn-icon"
-            title="加入播放队列"
-            @click="enqueueTrack(track)"
-          >
-            <Icons name="queue" :size="15" />
-          </button>
-          <TrackMenu :track="track"
-            :remove-label="mode === 'remote' ? undefined : mode === 'liked' ? '从我喜欢删除' : '从歌单删除'"
-            @remove="removeTrack(track)" />
-        </div>
-      </div>
+      <PlaylistTrackRow
+        v-for="row in displayedRows"
+        :key="`${row.key}_${row.idx}`"
+        v-memo="[
+          currentPlayingKey === row.key,
+          isTrackKeyLiked(row.key),
+          isTrackBlocked(row.track),
+          flashTrackId === row.key,
+          multiSelect,
+          selectedKeys.has(row.key),
+          row.resumeSec,
+          rowRemoveLabel,
+        ]"
+        :track="row.track"
+        :index="row.idx"
+        :track-key-str="row.key"
+        :playing="currentPlayingKey === row.key"
+        :liked="isTrackKeyLiked(row.key)"
+        :blocked="isTrackBlocked(row.track)"
+        :flashing="flashTrackId === row.key"
+        :multi-select="multiSelect"
+        :selected="selectedKeys.has(row.key)"
+        :resume-sec="row.resumeSec"
+        :remove-label="rowRemoveLabel"
+        :platform-label="row.platformLabel"
+        :platform-badge-style="row.platformBadgeStyle"
+        @play="handlePlayRow"
+        @toggle-select="toggleSelectTrack"
+        @toggle-like="toggleLikeTrack"
+        @enqueue="enqueueTrack"
+        @open-bili-parts="handleOpenBiliParts"
+        @remove="removeTrack"
+      />
     </div>
 
     <div v-else class="pl-state card-subtle">

@@ -1,4 +1,4 @@
 [[permission]]
 identifier = "allow-echo-media"
-description = "Use Echo downloads, local audio relay, LAN discovery and QR device snapshot from the main window."
-commands.allow = ["http_request", "open_stream", "release_stream", "download_file", "cancel_download", "open_download_directory", "open_download", "discover_lan", "open_lan_stream", "netease_device"]
+description = "Use Echo downloads, local audio relay, imported local music scan, LAN discovery and QR device snapshot from the main window."
+commands.allow = ["http_request", "open_stream", "release_stream", "download_file", "cancel_download", "open_download_directory", "open_download", "pick_local_audio_files", "pick_local_music_folder", "scan_local_music", "register_local_music_paths", "open_local_audio", "discover_lan", "open_lan_stream", "netease_device"]

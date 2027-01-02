@@ -1,4 +1,4 @@
 [[permission]]
 identifier = "allow-echo-desktop"
-description = "Apply the main window close choice and open HTTPS update downloads."
-commands.allow = ["close_main", "open_update"]
+description = "Apply the main window close choice, perform verified in-app updates from the trusted origin, and toggle fixed playback shortcuts."
+commands.allow = ["close_main", "download_and_install_update", "cancel_update_download", "set_global_shortcuts"]

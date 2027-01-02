@@ -5,18 +5,15 @@
 import { computed, ref, watch } from 'vue';
 import { neteaseAlbum, player, type AlbumInfo, type Track } from '../../core';
 import {
-  appStore,
   currentRoute,
   enqueueTrack,
-  isNeteaseRemoteLiked,
   isTrackLiked,
   navigate,
   playTrackList,
   toggleLikeTrack,
-  toggleNeteaseRemoteLike,
   trackKey,
 } from '../state/appStore';
-import { formatTime, toChineseError } from '../utils/format';
+import { formatTime, getPlatformBadgeStyle, getPlatformLabel, toChineseError } from '../utils/format';
 import CoverImage from '../components/CoverImage.vue';
 import TrackMenu from '../components/TrackMenu.vue';
 import Icons from '../components/Icons.vue';
@@ -77,7 +74,7 @@ watch(
       />
       <div class="album-info">
         <div class="badges">
-          <span class="badge badge-accent">网易云专辑</span>
+          <span class="badge badge-platform" :style="getPlatformBadgeStyle('netease')">网易云专辑</span>
           <span v-if="albumData" class="badge">{{ albumData.tracks.length }} 首</span>
         </div>
         <h1 class="album-title">{{ albumData?.title || albumTarget.titleHint || `专辑 #${albumTarget.id}` }}</h1>
@@ -140,24 +137,18 @@ watch(
             <div class="track-artist ellipsis">{{ track.artist || albumData.artist }}</div>
           </div>
           <div class="track-col-album ellipsis muted">{{ albumData.title }}</div>
-          <div class="track-col-platform"><span class="badge">网易云</span></div>
+          <div class="track-col-platform">
+            <span class="badge badge-platform" :style="getPlatformBadgeStyle(track.platform || 'netease')">
+              {{ getPlatformLabel(track.platform || 'netease') }}
+            </span>
+          </div>
           <div class="muted tabular">{{ formatTime(track.durationSec) }}</div>
           <div class="track-actions">
             <button
-              v-if="appStore.accounts.netease?.cookie"
               type="button"
               class="btn-icon"
-              :class="{ active: isNeteaseRemoteLiked(track) }"
-              title="同步网易云红心"
-              @click="toggleNeteaseRemoteLike(track)"
-            >
-              <Icons name="cloud" :size="14" />
-            </button>
-            <button
-              type="button"
-              class="btn-icon"
-              :class="{ active: isTrackLiked(track) }"
-              title="喜欢"
+              :class="{ 'is-liked': isTrackLiked(track) }"
+              :title="isTrackLiked(track) ? '取消喜欢' : '加入我喜欢'"
               @click="toggleLikeTrack(track)"
             >
               <Icons :name="isTrackLiked(track) ? 'heart-filled' : 'heart'" :size="15" />

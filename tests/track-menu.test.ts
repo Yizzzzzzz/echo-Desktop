@@ -191,15 +191,12 @@ test('dragging through intermediate volumes to zero restores the pre-drag level'
   app.unmount()
 })
 
-test.each([[true, 'oled'], [false, 'midnight']] as const)('quick switch uses system dark=%s', async (dark, expected) => {
+test('top search bar omits quick theme toggle so system color mode is preserved', async () => {
   const { app, root } = mount({ name: 'home' }, [TopSearchBar])
-  Object.assign(window, { matchMedia: () => ({ matches: dark }) })
-  Object.assign(document, { documentElement: { setAttribute: vi.fn(), removeAttribute: vi.fn(), style: { removeProperty: vi.fn() } } })
   appStore.settings.colorMode = 'system'
   appStore.settings.glassTheme = 'oled'
-  await root.find(n => n.props['aria-label'] === '切换主题')[0].click()
-  expect(appStore.settings.glassTheme).toBe(expected)
-  expect(appStore.settings.colorMode).toBe('dark')
+  expect(root.find(n => n.props['aria-label'] === '切换主题')).toHaveLength(0)
+  expect(appStore.settings.colorMode).toBe('system')
   app.unmount()
 })
 

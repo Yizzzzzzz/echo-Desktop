@@ -1,7 +1,14 @@
 import { reactive } from 'vue';
 
-export type DialogMode = 'alert' | 'confirm';
+export type DialogMode = 'alert' | 'confirm' | 'choice';
 export type DialogTone = 'default' | 'danger';
+export type DialogActionVariant = 'primary' | 'outline' | 'ghost' | 'danger';
+
+export interface DialogActionOption<T extends string = string> {
+  id: T;
+  label: string;
+  variant?: DialogActionVariant;
+}
 
 export interface ConfirmDialogOptions {
   title?: string;
@@ -22,6 +29,22 @@ export interface AlertDialogOptions {
   closeOnEsc?: boolean;
 }
 
+export interface ChoiceDialogOptions<T extends string = string> {
+  title?: string;
+  message: string;
+  actions: DialogActionOption<T>[];
+  checkboxLabel?: string;
+  checkboxDefault?: boolean;
+  tone?: DialogTone;
+  closeOnBackdrop?: boolean;
+  closeOnEsc?: boolean;
+}
+
+export interface ChoiceDialogResult<T extends string = string> {
+  choice: T | null;
+  checked: boolean;
+}
+
 export interface ActiveDialog {
   id: number;
   mode: DialogMode;
@@ -29,10 +52,14 @@ export interface ActiveDialog {
   message: string;
   confirmText: string;
   cancelText: string;
+  actions?: DialogActionOption[];
+  checkboxLabel?: string;
+  checkboxChecked: boolean;
   tone: DialogTone;
   closeOnBackdrop: boolean;
   closeOnEsc: boolean;
   resolve: (accepted: boolean) => void;
+  resolveChoice?: (result: ChoiceDialogResult) => void;
 }
 
 let dialogSeq = 1;
@@ -66,6 +93,7 @@ export function confirmDialog(input: string | ConfirmDialogOptions): Promise<boo
       message: opts.message,
       confirmText: opts.confirmText?.trim() || '确定',
       cancelText: opts.cancelText?.trim() || '取消',
+      checkboxChecked: false,
       tone: opts.tone ?? 'default',
       closeOnBackdrop: opts.closeOnBackdrop ?? true,
       closeOnEsc: opts.closeOnEsc ?? true,
@@ -83,10 +111,33 @@ export function alertDialog(input: string | AlertDialogOptions): Promise<void> {
       message: opts.message,
       confirmText: opts.confirmText?.trim() || '我知道了',
       cancelText: '',
+      checkboxChecked: false,
       tone: opts.tone ?? 'default',
       closeOnBackdrop: opts.closeOnBackdrop ?? true,
       closeOnEsc: opts.closeOnEsc ?? true,
       resolve: () => resolve(),
+    });
+  });
+}
+
+export function choiceDialog<T extends string>(
+  opts: ChoiceDialogOptions<T>,
+): Promise<ChoiceDialogResult<T>> {
+  return new Promise<ChoiceDialogResult<T>>((resolve) => {
+    enqueueDialog({
+      mode: 'choice',
+      title: opts.title?.trim() || '请选择',
+      message: opts.message,
+      confirmText: '',
+      cancelText: '',
+      actions: opts.actions,
+      checkboxLabel: opts.checkboxLabel,
+      checkboxChecked: opts.checkboxDefault ?? false,
+      tone: opts.tone ?? 'default',
+      closeOnBackdrop: opts.closeOnBackdrop ?? true,
+      closeOnEsc: opts.closeOnEsc ?? true,
+      resolve: () => resolve({ choice: null, checked: false }),
+      resolveChoice: (res) => resolve(res as ChoiceDialogResult<T>),
     });
   });
 }
@@ -96,7 +147,27 @@ export function resolveCurrentDialog(accepted: boolean, expectedId?: number): bo
   if (!active) return false;
   if (expectedId !== undefined && active.id !== expectedId) return false;
   dialogState.current = dialogState.queue.shift() ?? null;
-  active.resolve(accepted);
+  if (active.mode === 'choice' && active.resolveChoice) {
+    active.resolveChoice({ choice: null, checked: false });
+  } else {
+    active.resolve(accepted);
+  }
+  return true;
+}
+
+export function resolveCurrentChoice(
+  choice: string | null,
+  expectedId?: number,
+): boolean {
+  const active = dialogState.current;
+  if (!active) return false;
+  if (expectedId !== undefined && active.id !== expectedId) return false;
+  dialogState.current = dialogState.queue.shift() ?? null;
+  if (active.resolveChoice) {
+    active.resolveChoice({ choice, checked: Boolean(active.checkboxChecked) });
+  } else {
+    active.resolve(choice !== null);
+  }
   return true;
 }
 
@@ -107,6 +178,10 @@ export function cancelAllDialogs(): void {
   dialogState.current = null;
   dialogState.queue = [];
   for (const item of pending) {
-    item.resolve(false);
+    if (item.mode === 'choice' && item.resolveChoice) {
+      item.resolveChoice({ choice: null, checked: false });
+    } else {
+      item.resolve(false);
+    }
   }
 }

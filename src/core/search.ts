@@ -172,6 +172,7 @@ export async function searchTracks(platform: PlatformId, keyword: string, page =
       }))
       return items
     }
+    case 'local': return []
   }
 }
 export async function searchPlaylists(platform: PlatformId, keyword: string): Promise<PlaylistResult[]> {
@@ -201,6 +202,7 @@ export async function searchPlaylists(platform: PlatformId, keyword: string): Pr
       const term = keyword.trim().toLowerCase()
       return lists.filter(p => p.title.toLowerCase().includes(term) || p.id.split(':')[0] === term).map(({ kind, ...list }) => list)
     }
+    case 'local': return []
   }
   return unique((rows || []).flat(3).map((r: Row): PlaylistResult => ({
     platform, id: String(r.specialid || r.playlistid || r.id || ''), title: clean(r.specialname || r.name),

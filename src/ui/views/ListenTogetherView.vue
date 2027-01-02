@@ -7,7 +7,13 @@
  *   控制：play / pause / next / previous / sync；同时仅挂一个房间
  */
 import { computed, ref } from 'vue';
-import { player, type LanRoom } from '../../core';
+import {
+  checkTogetherServer,
+  DEFAULT_TOGETHER_SERVER,
+  player,
+  type LanRoom,
+  type TogetherServerCheck,
+} from '../../core';
 import {
   appStore,
   connectLanTogetherRoom,
@@ -38,12 +44,41 @@ const nicknameInput = ref(
     'Echo听友',
 );
 const invitePasteInput = ref('');
+const serverChecking = ref(false);
+const serverCheckResult = ref<TogetherServerCheck | null>(null);
 
 // 局域网房间表单
 const lanAddressInput = ref(appStore.lanTogether.address || '');
 const lanRoomIdInput = ref(appStore.lanTogether.roomId || '');
 
 const isInsecureServer = computed(() => /^(ws|http):\/\//i.test(serverInput.value.trim()));
+const effectiveServerLabel = computed(
+  () => serverInput.value.trim() || `默认服务器（${DEFAULT_TOGETHER_SERVER}）`,
+);
+
+async function handleCheckServer(): Promise<void> {
+  if (serverChecking.value) return;
+  serverChecking.value = true;
+  serverCheckResult.value = null;
+  try {
+    const res = await checkTogetherServer(serverInput.value);
+    serverCheckResult.value = res;
+    if (res.ok) showToast(res.message, 'success', 3200);
+    else showToast(res.message, 'error', 4800);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    serverCheckResult.value = {
+      ok: false,
+      server: serverInput.value.trim() || DEFAULT_TOGETHER_SERVER,
+      latencyMs: 0,
+      workerVerified: false,
+      message: msg,
+    };
+    showToast(msg, 'error', 4800);
+  } finally {
+    serverChecking.value = false;
+  }
+}
 
 const connectionStatusText = computed(() => {
   if (appStore.together.connecting) return '连接中…';
@@ -283,13 +318,33 @@ async function handleLeaveLan(): Promise<void> {
 
           <div class="field">
             <label class="field-label">一起听服务器地址</label>
-            <input
-              v-model="serverInput"
-              type="text"
-              class="input"
-              :disabled="appStore.together.connected"
-              placeholder="留空使用默认服务器，或填写 wss:// / https:// 地址"
-            />
+            <div class="room-row">
+              <input
+                v-model="serverInput"
+                type="text"
+                class="input"
+                :disabled="appStore.together.connected"
+                placeholder="留空使用默认服务器，或填写 wss:// / https:// 地址"
+              />
+              <button
+                type="button"
+                class="btn btn-outline btn-sm"
+                :disabled="serverChecking"
+                @click="handleCheckServer"
+              >
+                <Icons name="refresh" :size="13" :class="{ spin: serverChecking }" />
+                {{ serverChecking ? '检测中…' : '检查连通性' }}
+              </button>
+            </div>
+            <p class="field-hint">当前目标：{{ effectiveServerLabel }}</p>
+            <p
+              v-if="serverCheckResult"
+              class="server-check-msg"
+              :class="serverCheckResult.ok ? 'is-ok' : 'is-err'"
+              role="status"
+            >
+              {{ serverCheckResult.message }}
+            </p>
             <p v-if="isInsecureServer" class="warn-hint">
               当前使用非加密协议（ws:// 或 http://），房间凭据和播放状态可能被读取，建议使用 wss:// 或 https://。
             </p>
@@ -381,7 +436,7 @@ async function handleLeaveLan(): Promise<void> {
               </div>
             </div>
             <div v-else class="muted-empty">
-              当前没有正在播放的歌曲。播放任意在线歌曲后可自动同步至房间。
+              当前没有正在播放的歌曲。你可以先创建空房间，入房后再点播任意在线歌曲自动同步至房间。
             </div>
           </div>
 
@@ -472,8 +527,14 @@ async function handleLeaveLan(): Promise<void> {
               </button>
             </div>
             <p class="field-hint">
-              通过 _neriplayer._tcp.local 发现同一 Wi-Fi / 局域网内由手机端创建的协议 9 一起听房间。
+              通过 _neriplayer._tcp.local 组播（多网卡 + QU 查询）发现同一 Wi-Fi / 局域网内由手机端创建的协议 9 一起听房间。
             </p>
+            <div class="firewall-hint card-subtle">
+              <Icons name="alert" :size="14" />
+              <span>
+                Windows 防火墙提示：若扫描不到手机房间，请确认电脑与手机在同一局域网（未开启路由 AP 隔离），并在「Windows Defender 防火墙」中允许 Echo 访问专用网络（放行 UDP 5353 mDNS 组播）；也可以直接在下方输入手机端显示的 IPv4:端口 加入。
+              </span>
+            </div>
 
             <div v-if="appStore.lanTogether.discoverError" class="alert-box error" role="alert">
               <Icons name="alert" :size="16" />
@@ -792,6 +853,36 @@ async function handleLeaveLan(): Promise<void> {
 .alert-box.info {
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+.server-check-msg {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.server-check-msg.is-ok {
+  color: var(--success);
+}
+
+.server-check-msg.is-err {
+  color: var(--danger);
+}
+
+.firewall-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--color-fg-muted);
+}
+
+.firewall-hint :deep(svg) {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--warning);
 }
 
 .together-grid {

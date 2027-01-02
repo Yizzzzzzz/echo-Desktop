@@ -1,6 +1,11 @@
 <script setup lang="ts">
-import { appStore, dismissToast } from '../state/appStore';
+import { appStore, dismissToast, type ToastItem } from '../state/appStore';
 import Icons from './Icons.vue';
+
+function triggerAction(item: ToastItem): void {
+  item.action?.onClick();
+  dismissToast(item.id);
+}
 </script>
 
 <template>
@@ -19,6 +24,14 @@ import Icons from './Icons.vue';
           class="toast-icon"
         />
         <span class="toast-text">{{ item.message }}</span>
+        <button
+          v-if="item.action"
+          type="button"
+          class="toast-action"
+          @click="triggerAction(item)"
+        >
+          {{ item.action.label }}
+        </button>
         <button
           type="button"
           class="toast-close"
@@ -86,6 +99,21 @@ import Icons from './Icons.vue';
 .toast-text {
   flex: 1;
   word-break: break-word;
+}
+
+.toast-action {
+  flex-shrink: 0;
+  padding: 2px 9px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  transition: background-color var(--motion-duration-fast) var(--motion-ease);
+}
+
+.toast-action:hover {
+  background: var(--accent-soft-hover);
 }
 
 .toast-close {

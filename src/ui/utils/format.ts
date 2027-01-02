@@ -22,7 +22,34 @@ const PLATFORM_COLOR_MAP: Record<string, string> = {
   xm: '#F86442',
   youtube: '#FF2D2D',
   yt: '#FF2D2D',
+  local: '#64748B',
 };
+
+const PLATFORM_LIGHT_FG_MAP: Record<string, string> = {
+  qq: '#15804B',
+  qqmusic: '#15804B',
+  netease: '#C4231B',
+  kugou: '#0D68C4',
+  kuwo: '#A86D00',
+  bilibili: '#C43B66',
+  bili: '#C43B66',
+  migu: '#BE1E65',
+  ximalaya: '#C94121',
+  xm: '#C94121',
+  youtube: '#CC1818',
+  yt: '#CC1818',
+  local: '#475569',
+};
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return `var(--accent-soft)`;
+  const r = Number.parseInt(clean.slice(0, 2), 16);
+  const g = Number.parseInt(clean.slice(2, 4), 16);
+  const b = Number.parseInt(clean.slice(4, 6), 16);
+  if ([r, g, b].some((n) => Number.isNaN(n))) return `var(--accent-soft)`;
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
 
 export function normalizePlatformKey(id: string | undefined | null): string {
   return String(id ?? '').trim().toLowerCase();
@@ -31,6 +58,10 @@ export function normalizePlatformKey(id: string | undefined | null): string {
 export function isXimalayaPlatform(id: string | undefined | null): boolean {
   const key = normalizePlatformKey(id);
   return key === 'ximalaya' || key === 'xm' || key.includes('ximalaya');
+}
+
+export function isLocalPlatform(id: string | undefined | null): boolean {
+  return normalizePlatformKey(id) === 'local';
 }
 
 export function isQrLoginPlatformId(id: string | undefined | null): boolean {
@@ -64,6 +95,7 @@ export function getPlatformLabel(id: string | undefined | null): string {
     xm: '喜马拉雅',
     youtube: 'YouTube',
     yt: 'YouTube',
+    local: '本地',
   };
   return fallback[key] || String(id || '未知平台');
 }
@@ -71,6 +103,23 @@ export function getPlatformLabel(id: string | undefined | null): string {
 export function getPlatformColor(id: string | undefined | null): string {
   const key = normalizePlatformKey(id);
   return PLATFORM_COLOR_MAP[key] || 'var(--accent)';
+}
+
+export function getPlatformBadgeStyle(id: string | undefined | null): Record<string, string> {
+  const key = normalizePlatformKey(id);
+  const color = PLATFORM_COLOR_MAP[key];
+  if (!color) {
+    return {
+      '--platform-color': 'var(--accent)',
+      '--platform-fg-light': 'var(--accent)',
+      '--platform-bg': 'var(--accent-soft)',
+    };
+  }
+  return {
+    '--platform-color': color,
+    '--platform-fg-light': PLATFORM_LIGHT_FG_MAP[key] || color,
+    '--platform-bg': hexToRgba(color, 0.14),
+  };
 }
 
 export function getAllPlatformMetas(): PlatformMeta[] {

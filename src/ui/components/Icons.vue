@@ -271,6 +271,42 @@ defineProps<{
       <circle cx="12" cy="12" r="9" />
       <polygon points="15.5 8.5 13.5 13.5 8.5 15.5 10.5 10.5 15.5 8.5" />
     </template>
+    <template v-else-if="name === 'moon'">
+      <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+    </template>
+    <template v-else-if="name === 'speed'">
+      <path d="M12 13l4-4" />
+      <path d="M3.34 17a10 10 0 1 1 17.32 0" />
+      <circle cx="12" cy="13" r="1.5" fill="currentColor" stroke="none" />
+    </template>
+    <template v-else-if="name === 'grip'">
+      <circle cx="9" cy="6" r="1.3" fill="currentColor" stroke="none" />
+      <circle cx="15" cy="6" r="1.3" fill="currentColor" stroke="none" />
+      <circle cx="9" cy="12" r="1.3" fill="currentColor" stroke="none" />
+      <circle cx="15" cy="12" r="1.3" fill="currentColor" stroke="none" />
+      <circle cx="9" cy="18" r="1.3" fill="currentColor" stroke="none" />
+      <circle cx="15" cy="18" r="1.3" fill="currentColor" stroke="none" />
+    </template>
+    <template v-else-if="name === 'play-next'">
+      <path d="M4 6h16M4 12h10M4 18h8" />
+      <polygon points="15 14 21 17.5 15 21 15 14" fill="currentColor" stroke="none" />
+    </template>
+    <template v-else-if="name === 'thumbs-down'">
+      <path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3z" />
+      <path d="M17 2h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17" />
+    </template>
+    <template v-else-if="name === 'keyboard'">
+      <rect x="2" y="5" width="20" height="14" rx="2" />
+      <path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M9 13h6" />
+    </template>
+    <template v-else-if="name === 'translate'">
+      <path d="M4 5h8M8 3v2M6 5c0 4 2.5 7 6 8.5M10 5c-.6 3-2.8 5.8-6 7.5" />
+      <path d="M13 19l3.5-9 3.5 9M14.3 16h4.4" />
+    </template>
+    <template v-else-if="name === 'upload'">
+      <path d="M12 15V3m0 0l-4 4m4-4l4 4" />
+      <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+    </template>
     <template v-else>
       <circle cx="12" cy="12" r="8" />
     </template>

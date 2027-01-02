@@ -11,6 +11,7 @@ import { appStore, clearAllListeningStats, playTrackList, trackKey } from '../st
 import {
   formatListeningDuration,
   formatTime,
+  getPlatformBadgeStyle,
   getPlatformColor,
   getPlatformLabel,
 } from '../utils/format';
@@ -867,8 +868,11 @@ function executeClearEvents(): void {
             <CoverImage :src="row.cover" :alt="row.title" :size="38" :radius="8" />
             <div class="rank-meta">
               <div class="rank-title ellipsis">{{ row.title }}</div>
-              <div class="rank-sub ellipsis">
-                {{ row.artist }} · {{ getPlatformLabel(row.platform) }}
+              <div class="rank-sub">
+                <span class="ellipsis">{{ row.artist }}</span>
+                <span class="badge badge-platform rank-platform-badge" :style="getPlatformBadgeStyle(row.platform)">
+                  {{ getPlatformLabel(row.platform) }}
+                </span>
               </div>
             </div>
             <div class="rank-metrics">
@@ -926,8 +930,11 @@ function executeClearEvents(): void {
               <CoverImage :src="track.cover" :alt="track.title" :size="38" :radius="8" />
               <div class="rank-meta">
                 <div class="rank-title ellipsis">{{ track.title }}</div>
-                <div class="rank-sub ellipsis">
-                  {{ track.artist || '未知歌手' }} · {{ getPlatformLabel(track.platform) }}
+                <div class="rank-sub">
+                  <span class="ellipsis">{{ track.artist || '未知歌手' }}</span>
+                  <span class="badge badge-platform rank-platform-badge" :style="getPlatformBadgeStyle(track.platform)">
+                    {{ getPlatformLabel(track.platform) }}
+                  </span>
                 </div>
               </div>
               <div class="rank-metrics">
@@ -1306,9 +1313,19 @@ function executeClearEvents(): void {
 }
 
 .rank-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
   font-size: 12px;
   color: var(--color-fg-muted);
   margin-top: 1px;
+}
+
+.rank-platform-badge {
+  font-size: 10px;
+  padding: 1px 5px;
+  flex-shrink: 0;
 }
 
 .rank-metrics {

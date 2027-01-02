@@ -7,11 +7,22 @@
  * - 保留全部既有设置项、读写逻辑、存储 key 与更新检查逻辑，所有确认操作已迁移至居中弹窗服务
  */
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
-import { invoke } from '@tauri-apps/api/core';
 import { checkUpdate, currentVersion, type PcUpdate } from '../../core/updates';
-import type { HomeGroup, PlatformId, SourceScript } from '../../core';
+import {
+  GLOBAL_SHORTCUT_BINDINGS,
+  PLAYBACK_RATE_PRESETS,
+  formatPlaybackRate,
+  player,
+  type HomeGroup,
+  type LyricDisplayMode,
+  type PlatformId,
+  type SourceScript,
+} from '../../core';
 import {
   appStore,
+  beginInAppUpdate,
+  clearAllBlocked,
+  clearIgnoredUpdateVersion,
   clearSearchHistory,
   clearXimalayaResumes,
   currentRoute,
@@ -23,6 +34,7 @@ import {
   handleToggleSource,
   logoutPlatformAccount,
   openAccountQrModal,
+  openUpdateModal,
   refreshAccounts,
   refreshAllLoggedInProfiles,
   refreshPlatformAccountProfile,
@@ -30,8 +42,12 @@ import {
   replaceCurrentRoute,
   resetHomeSectionOrder,
   savePlatformAccount,
+  setPlaybackSpeed,
   showToast,
+  syncShortcutSettings,
   THEME_PRESETS,
+  unblockArtist,
+  unblockTrack,
   updateHomeSectionOrder,
   updateSettings,
   type AudioQualityPref,
@@ -77,9 +93,9 @@ const SETTING_CATEGORIES: SettingCategoryDef[] = [
   {
     id: 'playback',
     label: '播放与歌词',
-    desc: '音源检测音质、逐字歌词与喜马拉雅断点续播',
+    desc: '音质、倍速、歌词模式、屏蔽管理、媒体键与快捷键',
     icon: 'waveform',
-    keywords: ['播放', '音质', '歌词', '逐字', '喜马拉雅', '续播', '断点'],
+    keywords: ['播放', '音质', '倍速', '速度', '歌词', '逐字', '翻译', '音译', '双语', '偏移', '喜马拉雅', '续播', '断点', '屏蔽', '不喜欢', '黑名单', '快捷键', '媒体键'],
   },
   {
     id: 'sources',
@@ -277,15 +293,15 @@ const closeOptions = [
 ] as const;
 const checking = ref(false);
 const updateStatus = ref('');
-const available = ref<PcUpdate | null>(null);
+const available = computed<PcUpdate | null>(() => appStore.update.available);
 
 async function checkVersion() {
   checking.value = true;
-  available.value = null;
   updateStatus.value = '检查中…';
   try {
-    available.value = await checkUpdate();
-    updateStatus.value = available.value ? `发现新版 ${available.value.version}` : '已是最新版本';
+    const found = await checkUpdate();
+    appStore.update.available = found;
+    updateStatus.value = found ? `发现新版 ${found.version}` : '已是最新版本';
   } catch (error) {
     updateStatus.value = `检查失败：${error instanceof Error ? error.message : error}`;
   } finally {
@@ -293,13 +309,9 @@ async function checkVersion() {
   }
 }
 
-async function downloadUpdate(url: string) {
-  try {
-    if (tauriEnv.value) await invoke('open_update', { url });
-    else window.open(url, '_blank', 'noopener,noreferrer');
-  } catch (error) {
-    showToast(`打开下载链接失败：${error}`, 'error');
-  }
+function startUpdateInstall(update: PcUpdate): void {
+  openUpdateModal(update);
+  void beginInAppUpdate();
 }
 
 const enabledSourcesCount = computed(() => appStore.sources.filter((s) => s.enabled).length);
@@ -319,6 +331,17 @@ const qualityOptions: { id: AudioQualityPref; label: string; desc: string }[] = 
   { id: 'very-high', label: '极高', desc: '优先高码率音频' },
   { id: 'lossless', label: '无损', desc: 'FLAC · 需对应平台或音源支持' },
 ];
+
+const lyricModeOptions: { id: LyricDisplayMode; label: string }[] = [
+  { id: 'original', label: '仅原文' },
+  { id: 'bilingual', label: '双语' },
+  { id: 'translation', label: '仅翻译' },
+  { id: 'romanization', label: '音译' },
+];
+
+const blockedCount = computed(
+  () => appStore.blocklist.tracks.length + appStore.blocklist.artists.length,
+);
 
 function openCookieModal(platform: PlatformId): void {
   const existing = appStore.accounts[platform];
@@ -764,8 +787,8 @@ onBeforeUnmount(() => {
             <template v-else-if="activeCategory === 'playback'">
               <div class="setting-row wrap">
                 <div>
-                  <div class="setting-label">音源检测目标音质</div>
-                  <div class="setting-hint">仅用于手动检测，不影响播放和下载。</div>
+                  <div class="setting-label">默认播放与下载音质</div>
+                  <div class="setting-hint">播放页与底部播放栏也可快捷切换 128K / 320K / FLAC。</div>
                 </div>
                 <div class="quality-row">
                   <button
@@ -778,6 +801,25 @@ onBeforeUnmount(() => {
                     @click="updateSettings('audioQuality', q.id)"
                   >
                     {{ q.label }}
+                  </button>
+                </div>
+              </div>
+
+              <div class="setting-row wrap">
+                <div>
+                  <div class="setting-label">播放倍速（保持原音调）</div>
+                  <div class="setting-hint">自动持久化，重启后保留当前倍速档位。</div>
+                </div>
+                <div class="quality-row">
+                  <button
+                    v-for="r in PLAYBACK_RATE_PRESETS"
+                    :key="r"
+                    type="button"
+                    class="chip tabular"
+                    :class="{ active: player.state.playbackRate === r }"
+                    @click="setPlaybackSpeed(r)"
+                  >
+                    {{ formatPlaybackRate(r) }}
                   </button>
                 </div>
               </div>
@@ -798,6 +840,25 @@ onBeforeUnmount(() => {
                 </button>
               </div>
 
+              <div class="setting-row wrap">
+                <div>
+                  <div class="setting-label">默认歌词语言模式</div>
+                  <div class="setting-hint">仅在当前歌曲包含对应翻译或音译数据时生效，无数据时自动显示原文。</div>
+                </div>
+                <div class="quality-row">
+                  <button
+                    v-for="m in lyricModeOptions"
+                    :key="m.id"
+                    type="button"
+                    class="chip"
+                    :class="{ active: appStore.settings.lyricDisplayMode === m.id }"
+                    @click="updateSettings('lyricDisplayMode', m.id)"
+                  >
+                    {{ m.label }}
+                  </button>
+                </div>
+              </div>
+
               <div class="setting-row">
                 <div>
                   <div class="setting-label">喜马拉雅断点续播</div>
@@ -816,6 +877,142 @@ onBeforeUnmount(() => {
                   >
                     <span class="switch-thumb" />
                   </button>
+                </div>
+              </div>
+
+              <!-- 媒体键与全局快捷键 -->
+              <div class="sub-block card-subtle">
+                <div class="sub-block-head">
+                  <div>
+                    <div class="setting-label">媒体键与全局快捷键</div>
+                    <div class="setting-hint">控制键盘媒体键与后台全局快捷键（播放暂停、上一首、下一首）。</div>
+                  </div>
+                  <button type="button" class="btn btn-ghost btn-sm" @click="syncShortcutSettings">
+                    重新同步
+                  </button>
+                </div>
+
+                <div class="setting-row">
+                  <div>
+                    <div class="setting-label">启用系统媒体键</div>
+                    <div class="setting-hint">响应键盘多媒体键及系统媒体控制面板（SMTC / MPRIS）。</div>
+                  </div>
+                  <button
+                    type="button"
+                    class="switch"
+                    :class="{ checked: appStore.settings.mediaKeysEnabled }"
+                    :aria-checked="appStore.settings.mediaKeysEnabled"
+                    role="switch"
+                    @click="updateSettings('mediaKeysEnabled', !appStore.settings.mediaKeysEnabled)"
+                  >
+                    <span class="switch-thumb" />
+                  </button>
+                </div>
+
+                <div class="setting-row">
+                  <div>
+                    <div class="setting-label">启用全局快捷键（后台生效）</div>
+                    <div class="setting-hint">窗口最小化或切到后台时依然可用。</div>
+                  </div>
+                  <button
+                    type="button"
+                    class="switch"
+                    :class="{ checked: appStore.settings.globalShortcutsEnabled }"
+                    :aria-checked="appStore.settings.globalShortcutsEnabled"
+                    role="switch"
+                    @click="updateSettings('globalShortcutsEnabled', !appStore.settings.globalShortcutsEnabled)"
+                  >
+                    <span class="switch-thumb" />
+                  </button>
+                </div>
+
+                <div class="shortcut-list">
+                  <div v-for="b in GLOBAL_SHORTCUT_BINDINGS" :key="b.action" class="shortcut-item">
+                    <span>{{ b.label }}</span>
+                    <kbd class="kbd">{{ b.accelerator }}</kbd>
+                  </div>
+                </div>
+
+                <p v-if="appStore.shortcutStatus.error" class="setting-hint" style="color: var(--danger)">
+                  全局快捷键注册异常：{{ appStore.shortcutStatus.error }}
+                </p>
+                <p
+                  v-else-if="appStore.shortcutStatus.warnings.length"
+                  class="setting-hint"
+                >
+                  {{ appStore.shortcutStatus.warnings[0] }}
+                </p>
+              </div>
+
+              <!-- 不喜欢与屏蔽管理 -->
+              <div class="sub-block card-subtle">
+                <div class="sub-block-head">
+                  <div>
+                    <div class="setting-label">不喜欢与屏蔽管理</div>
+                    <div class="setting-hint">
+                      已屏蔽 {{ appStore.blocklist.tracks.length }} 首歌曲、{{ appStore.blocklist.artists.length }} 位歌手。
+                    </div>
+                  </div>
+                  <button
+                    v-if="blockedCount > 0"
+                    type="button"
+                    class="btn btn-outline btn-sm"
+                    @click="clearAllBlocked"
+                  >
+                    全部恢复
+                  </button>
+                </div>
+
+                <div class="setting-row">
+                  <div>
+                    <div class="setting-label">播放列表与自动切歌时跳过已屏蔽内容</div>
+                  </div>
+                  <button
+                    type="button"
+                    class="switch"
+                    :class="{ checked: appStore.settings.skipBlockedTracks }"
+                    :aria-checked="appStore.settings.skipBlockedTracks"
+                    role="switch"
+                    @click="updateSettings('skipBlockedTracks', !appStore.settings.skipBlockedTracks)"
+                  >
+                    <span class="switch-thumb" />
+                  </button>
+                </div>
+
+                <div v-if="appStore.blocklist.artists.length" class="blocked-group">
+                  <div class="blocked-group-title">已屏蔽歌手</div>
+                  <div class="blocked-chips">
+                    <span v-for="a in appStore.blocklist.artists" :key="a.normalized" class="blocked-chip">
+                      <span>{{ a.name }}</span>
+                      <button
+                        type="button"
+                        class="blocked-restore-btn"
+                        :aria-label="`恢复歌手 ${a.name}`"
+                        @click="unblockArtist(a.normalized)"
+                      >
+                        恢复
+                      </button>
+                    </span>
+                  </div>
+                </div>
+
+                <div v-if="appStore.blocklist.tracks.length" class="blocked-group">
+                  <div class="blocked-group-title">已屏蔽歌曲</div>
+                  <div class="blocked-tracks-list">
+                    <div v-for="t in appStore.blocklist.tracks" :key="t.key" class="blocked-track-row">
+                      <div class="min-w-0">
+                        <div class="blocked-track-title ellipsis">{{ t.title }}</div>
+                        <div class="blocked-track-sub ellipsis">{{ t.artist }} · {{ getPlatformLabel(t.platform) }}</div>
+                      </div>
+                      <button type="button" class="btn btn-ghost btn-sm" @click="unblockTrack(t.key)">
+                        恢复
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div v-if="blockedCount === 0" class="setting-hint">
+                  暂无已屏蔽歌曲或歌手。可在歌曲「更多」菜单或播放页点击「不喜欢」添加。
                 </div>
               </div>
             </template>
@@ -1206,11 +1403,21 @@ onBeforeUnmount(() => {
                     v-if="available"
                     type="button"
                     class="btn btn-primary btn-sm"
-                    @click="downloadUpdate(available.downloadUrl)"
+                    @click="startUpdateInstall(available)"
                   >
-                    下载安装包
+                    立即更新
                   </button>
                 </div>
+              </div>
+
+              <div v-if="appStore.update.ignoredVersion" class="setting-row">
+                <div>
+                  <div class="setting-label">已忽略启动更新提醒</div>
+                  <div class="setting-hint">已忽略版本 v{{ appStore.update.ignoredVersion }}</div>
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm" @click="clearIgnoredUpdateVersion">
+                  恢复提醒
+                </button>
               </div>
 
               <div v-if="available" class="setting-hint release-notes card-subtle">
@@ -1377,6 +1584,118 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 16px;
   flex-wrap: wrap;
+}
+
+.sub-block {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  margin-top: 6px;
+}
+
+.sub-block-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.shortcut-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.shortcut-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--color-card);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+}
+
+.kbd {
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--color-muted);
+  border: 1px solid var(--border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  color: var(--color-fg);
+}
+
+.blocked-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.blocked-group-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-fg-muted);
+}
+
+.blocked-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.blocked-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--color-card);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+}
+
+.blocked-restore-btn {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.blocked-restore-btn:hover {
+  text-decoration: underline;
+}
+
+.blocked-tracks-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.blocked-track-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--color-card);
+  border: 1px solid var(--border);
+}
+
+.blocked-track-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.blocked-track-sub {
+  font-size: 11.5px;
+  color: var(--color-fg-muted);
 }
 
 .settings-head h1 {

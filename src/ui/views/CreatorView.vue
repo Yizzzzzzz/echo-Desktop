@@ -30,7 +30,7 @@ import {
   toggleLikeTrack,
   trackKey,
 } from '../state/appStore';
-import { formatTime, getPlatformLabel, isXimalayaPlatform, toChineseError } from '../utils/format';
+import { formatTime, getPlatformBadgeStyle, getPlatformLabel, isXimalayaPlatform, toChineseError } from '../utils/format';
 import CoverImage from '../components/CoverImage.vue';
 import TrackMenu from '../components/TrackMenu.vue';
 import Icons from '../components/Icons.vue';
@@ -256,7 +256,9 @@ watch(
       <CoverImage :src="displayAvatar" :alt="displayName" :size="108" :radius="54" />
       <div class="creator-info">
         <div class="badges">
-          <span class="badge badge-accent">{{ getPlatformLabel(creatorTarget.platform) }}</span>
+          <span class="badge badge-platform" :style="getPlatformBadgeStyle(creatorTarget.platform)">
+            {{ getPlatformLabel(creatorTarget.platform) }}
+          </span>
           <span class="badge">
             {{
               creatorTarget.platform === 'netease'
@@ -402,7 +404,9 @@ watch(
             </div>
             <div class="track-col-album ellipsis muted">{{ track.album || '—' }}</div>
             <div class="track-col-platform">
-              <span class="badge">{{ getPlatformLabel(track.platform) }}</span>
+              <span class="badge badge-platform" :style="getPlatformBadgeStyle(track.platform)">
+                {{ getPlatformLabel(track.platform) }}
+              </span>
             </div>
             <div class="muted tabular">{{ formatTime(track.durationSec) }}</div>
             <div class="track-actions">
@@ -418,8 +422,8 @@ watch(
               <button
                 type="button"
                 class="btn-icon"
-                :class="{ active: isTrackLiked(track) }"
-                title="喜欢"
+                :class="{ 'is-liked': isTrackLiked(track) }"
+                :title="isTrackLiked(track) ? '取消喜欢' : '加入我喜欢'"
                 @click="toggleLikeTrack(track)"
               >
                 <Icons :name="isTrackLiked(track) ? 'heart-filled' : 'heart'" :size="15" />

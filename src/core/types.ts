@@ -1,4 +1,4 @@
-export type PlatformId = 'kugou' | 'kuwo' | 'netease' | 'bilibili' | 'migu' | 'qq' | 'ximalaya' | 'youtube'
+export type PlatformId = 'kugou' | 'kuwo' | 'netease' | 'bilibili' | 'migu' | 'qq' | 'ximalaya' | 'youtube' | 'local'
 export const PLATFORMS: { id: PlatformId, label: string }[] = [
   { id: 'kugou', label: '酷狗' }, { id: 'kuwo', label: '酷我' }, { id: 'netease', label: '网易云' },
   { id: 'bilibili', label: '哔哩哔哩' }, { id: 'migu', label: '咪咕' }, { id: 'qq', label: 'QQ音乐' },
@@ -24,7 +24,13 @@ export interface AccountPlaylist extends PlaylistResult {
 export interface Probe { status: 'available' | 'unavailable' | 'timeout', elapsedMs: number, platforms: string[], message?: string }
 export interface SourceScript { id: string, name: string, text: string, origin: string, enabled: boolean, autoDisabled?: boolean, probe?: Probe }
 export interface AccountState { platform: PlatformId, cookie: string, nickname?: string, avatar?: string }
-export interface LyricLine { timeSec: number, text: string, words?: { timeSec: number, text: string }[] }
+export interface LyricLine {
+  timeSec: number
+  text: string
+  words?: { timeSec: number, text: string }[]
+  translation?: string
+  romanization?: string
+}
 export interface ResolvedAudio {
   url: string
   headers?: Fields

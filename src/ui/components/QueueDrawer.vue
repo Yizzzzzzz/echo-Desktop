@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue';
 import { player } from '../../core';
-import { appStore, playTrackList, showToast, trackKey } from '../state/appStore';
-import { formatTime, getPlatformLabel } from '../utils/format';
+import { appStore, moveQueueTrack, playTrackList, showToast, trackKey } from '../state/appStore';
+import { formatTime, getPlatformBadgeStyle, getPlatformLabel } from '../utils/format';
 import CoverImage from './CoverImage.vue';
 import TrackMenu from './TrackMenu.vue';
 import Icons from './Icons.vue';
 
 const listEl = ref<HTMLElement | null>(null);
 const flashIndex = ref<number | null>(null);
+const dragFromIndex = ref<number | null>(null);
+const dragOverIndex = ref<number | null>(null);
+let justDragged = false;
 
 const hasCurrentInQueue = computed(
   () => player.state.index >= 0 && player.state.index < player.state.queue.length,
@@ -38,6 +41,43 @@ function clearQueue(): void {
   showToast('已清空播放队列', 'info');
 }
 
+function handleDragStart(idx: number, event: DragEvent): void {
+  dragFromIndex.value = idx;
+  dragOverIndex.value = idx;
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', String(idx));
+  }
+}
+
+function handleDragOver(idx: number, event: DragEvent): void {
+  if (dragFromIndex.value === null) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+  dragOverIndex.value = idx;
+}
+
+function handleDrop(idx: number, event: DragEvent): void {
+  event.preventDefault();
+  const from = dragFromIndex.value;
+  dragFromIndex.value = null;
+  dragOverIndex.value = null;
+  if (from === null || from === idx) return;
+  justDragged = true;
+  window.setTimeout(() => { justDragged = false; }, 120);
+  moveQueueTrack(from, idx);
+}
+
+function handleDragEnd(): void {
+  dragFromIndex.value = null;
+  dragOverIndex.value = null;
+}
+
+function handleRowClick(idx: number): void {
+  if (justDragged) return;
+  void playTrackList(player.state.queue, idx);
+}
+
 async function locateCurrent(): Promise<void> {
   if (!hasCurrentInQueue.value) return;
   await nextTick();
@@ -64,7 +104,7 @@ async function locateCurrent(): Promise<void> {
         <div class="queue-header">
           <div>
             <h3>播放队列</h3>
-            <span class="queue-count tabular">共 {{ player.state.queue.length }} 首</span>
+            <span class="queue-count tabular">共 {{ player.state.queue.length }} 首 · 拖动可调整顺序</span>
           </div>
           <div class="queue-header-actions">
             <button
@@ -96,16 +136,52 @@ async function locateCurrent(): Promise<void> {
             :class="{
               playing: idx === player.state.index,
               flash: flashIndex === idx,
+              dragging: dragFromIndex === idx,
+              'drop-above': dragOverIndex === idx && dragFromIndex !== null && dragFromIndex > idx,
+              'drop-below': dragOverIndex === idx && dragFromIndex !== null && dragFromIndex < idx,
             }"
-            @click="playTrackList(player.state.queue, idx)"
+            draggable="true"
+            @dragstart="handleDragStart(idx, $event)"
+            @dragover="handleDragOver(idx, $event)"
+            @drop="handleDrop(idx, $event)"
+            @dragend="handleDragEnd"
+            @click="handleRowClick(idx)"
           >
+            <span class="queue-grip" title="拖动排序" aria-hidden="true">
+              <Icons name="grip" :size="14" />
+            </span>
             <span class="queue-idx tabular">{{ idx + 1 }}</span>
-            <CoverImage :src="track.cover" :alt="track.title" :size="40" :radius="8" />
+            <CoverImage :src="track.cover" :alt="track.title" :size="38" :radius="8" />
             <div class="queue-info">
               <div class="queue-title ellipsis">{{ track.title }}</div>
-              <div class="queue-sub ellipsis">
-                {{ track.artist || '未知歌手' }} · {{ getPlatformLabel(track.platform) }}
+              <div class="queue-sub">
+                <span class="ellipsis">{{ track.artist || '未知歌手' }}</span>
+                <span class="badge badge-platform queue-platform-badge" :style="getPlatformBadgeStyle(track.platform)">
+                  {{ getPlatformLabel(track.platform) }}
+                </span>
               </div>
+            </div>
+            <div class="queue-move-ops" @click.stop>
+              <button
+                type="button"
+                class="queue-move-btn"
+                :disabled="idx === 0"
+                title="上移一位"
+                :aria-label="`将 ${track.title} 上移一位`"
+                @click="moveQueueTrack(idx, idx - 1)"
+              >
+                <Icons name="arrow-up" :size="12" />
+              </button>
+              <button
+                type="button"
+                class="queue-move-btn"
+                :disabled="idx === player.state.queue.length - 1"
+                title="下移一位"
+                :aria-label="`将 ${track.title} 下移一位`"
+                @click="moveQueueTrack(idx, idx + 1)"
+              >
+                <Icons name="arrow-down" :size="12" />
+              </button>
             </div>
             <span class="queue-dur tabular">{{ formatTime(track.durationSec) }}</span>
             <TrackMenu :track="track" remove-label="从队列移除" @remove="removeAt(idx)" />
@@ -147,7 +223,7 @@ async function locateCurrent(): Promise<void> {
 
 .queue-drawer {
   position: relative;
-  width: min(372px, 92vw);
+  width: min(392px, 92vw);
   height: 100%;
   background: var(--color-bg-elevated);
   border-left: 1px solid var(--border);
@@ -192,13 +268,14 @@ async function locateCurrent(): Promise<void> {
 }
 
 .queue-row {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 7px 9px;
+  gap: 8px;
+  padding: 7px 8px;
   border-radius: var(--radius-sm);
   cursor: pointer;
-  transition: background-color var(--dur-fast) var(--ease-standard);
+  transition: background-color var(--dur-fast) var(--ease-standard), opacity var(--dur-fast) var(--ease-standard);
 }
 
 .queue-row:hover {
@@ -209,16 +286,46 @@ async function locateCurrent(): Promise<void> {
   background: var(--surface-active);
 }
 
+.queue-row.dragging {
+  opacity: 0.45;
+}
+
+.queue-row.drop-above {
+  box-shadow: inset 0 2px 0 0 var(--accent);
+}
+
+.queue-row.drop-below {
+  box-shadow: inset 0 -2px 0 0 var(--accent);
+}
+
 .queue-row.flash {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
 
+.queue-grip {
+  color: var(--color-fg-subtle);
+  cursor: grab;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  opacity: 0.55;
+}
+
+.queue-row:hover .queue-grip {
+  opacity: 1;
+}
+
+.queue-grip:active {
+  cursor: grabbing;
+}
+
 .queue-idx {
-  width: 24px;
+  width: 20px;
   text-align: center;
   font-size: 12px;
   color: var(--color-fg-subtle);
+  flex-shrink: 0;
 }
 
 .queue-row.playing .queue-idx,
@@ -238,13 +345,57 @@ async function locateCurrent(): Promise<void> {
 }
 
 .queue-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
   font-size: 11.5px;
   color: var(--color-fg-muted);
+}
+
+.queue-platform-badge {
+  font-size: 10px;
+  padding: 1px 5px;
+  flex-shrink: 0;
+}
+
+.queue-move-ops {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-standard);
+}
+
+.queue-row:hover .queue-move-ops,
+.queue-row:focus-within .queue-move-ops {
+  opacity: 1;
+}
+
+.queue-move-btn {
+  width: 20px;
+  height: 16px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-fg-muted);
+}
+
+.queue-move-btn:hover:not(:disabled) {
+  background: var(--surface-active);
+  color: var(--color-fg);
+}
+
+.queue-move-btn:disabled {
+  opacity: 0.25;
+  cursor: not-allowed;
 }
 
 .queue-dur {
   font-size: 11.5px;
   color: var(--color-fg-subtle);
+  flex-shrink: 0;
 }
 
 .queue-empty {

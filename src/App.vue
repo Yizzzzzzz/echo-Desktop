@@ -19,8 +19,10 @@ import PlayerBar from './ui/components/PlayerBar.vue';
 import QrLoginModal from './ui/components/QrLoginModal.vue';
 import QueueDrawer from './ui/components/QueueDrawer.vue';
 import SidebarNav from './ui/components/SidebarNav.vue';
+import SleepTimerModal from './ui/components/SleepTimerModal.vue';
 import ToastHost from './ui/components/ToastHost.vue';
 import TopSearchBar from './ui/components/TopSearchBar.vue';
+import UpdateModal from './ui/components/UpdateModal.vue';
 import AlbumView from './ui/views/AlbumView.vue';
 import CreatorView from './ui/views/CreatorView.vue';
 import DiscoverView from './ui/views/DiscoverView.vue';
@@ -37,11 +39,13 @@ initAppStore();
 const route = computed(() => currentRoute());
 const initialRailNoTransition = ref(true);
 const isRailAnimating = ref(false);
+const viewStageRef = ref<HTMLElement | null>(null);
 let railAnimTimer: number | null = null;
+let stageFlipAnim: Animation | null = null;
 
 watch(
   () => appStore.settings.sidebarCollapsed,
-  () => {
+  (collapsed) => {
     if (initialRailNoTransition.value || typeof window === 'undefined') return;
     isRailAnimating.value = true;
     if (railAnimTimer !== null) window.clearTimeout(railAnimTimer);
@@ -49,6 +53,36 @@ watch(
       isRailAnimating.value = false;
       railAnimTimer = null;
     }, 340);
+
+    // GPU-only FLIP glide on the content stage so toggling the sidebar never reflows hundreds of rows per frame.
+    const reduced =
+      appStore.settings.reducedMotion ||
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const stage = viewStageRef.value;
+    if (!reduced && stage && typeof stage.animate === 'function') {
+      const shell = stage.closest('.echo-shell');
+      const cs = shell ? getComputedStyle(shell) : null;
+      const expandedW = Number.parseFloat(cs?.getPropertyValue('--rail-w-expanded') || '236') || 236;
+      const collapsedW = Number.parseFloat(cs?.getPropertyValue('--rail-w-collapsed') || '68') || 68;
+      const delta = collapsed ? expandedW - collapsedW : -(expandedW - collapsedW);
+      stageFlipAnim?.cancel();
+      stageFlipAnim = stage.animate(
+        [
+          { transform: `translate3d(${delta}px, 0, 0)` },
+          { transform: 'translate3d(0, 0, 0)' },
+        ],
+        {
+          duration: 320,
+          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+        },
+      );
+      stageFlipAnim.onfinish = () => {
+        stageFlipAnim = null;
+      };
+      stageFlipAnim.oncancel = () => {
+        stageFlipAnim = null;
+      };
+    }
   },
 );
 
@@ -83,6 +117,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleGlobalShortcuts);
   if (railAnimTimer !== null) window.clearTimeout(railAnimTimer);
+  stageFlipAnim?.cancel();
 });
 </script>
 
@@ -105,7 +140,7 @@ onBeforeUnmount(() => {
       <TopSearchBar />
 
       <main id="main-content" class="echo-viewport" tabindex="-1">
-        <div :key="routeStageKey" class="view-stage">
+        <div ref="viewStageRef" :key="routeStageKey" class="view-stage">
           <HomeView v-if="route.name === 'home'" />
           <DiscoverView v-else-if="route.name === 'discover'" />
           <CreatorView v-else-if="route.name === 'creator'" />
@@ -135,12 +170,14 @@ onBeforeUnmount(() => {
     <!-- 全屏沉浸播放页与逐字歌词舞台 -->
     <NowPlayingOverlay />
 
-    <!-- 全局弹窗：五平台扫码登录 / 添加到歌单 / 新建歌单 / B站分P -->
+    <!-- 全局弹窗：五平台扫码登录 / 添加到歌单 / 新建歌单 / B站分P / 睡眠定时 -->
     <QrLoginModal />
     <AddToPlaylistModal />
     <BiliPartsModal />
+    <SleepTimerModal />
 
     <!-- 应用内居中提示 / 确认弹窗（最高层级，不被其他弹窗/抽屉遮挡） -->
+    <UpdateModal />
     <DialogHost />
 
     <!-- 全局中文提示条 -->

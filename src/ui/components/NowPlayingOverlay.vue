@@ -4,25 +4,47 @@
  * - 视觉对齐演示页 .stage-overlay（34px 面板毛玻璃 + 封面氛围径向光晕）
  * - 保留完整核心功能：QQ QRC 逐词高亮、点击歌词行跳转、手动滚动 4 秒不抢焦点、喜马拉雅专辑直达与禁下载、音源信息检测、情绪进度条
  */
-import { computed, nextTick, ref, watch } from 'vue';
-import { fetchLyrics, player, resolveTrack, type LyricLine } from '../../core';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import {
+  PLAYBACK_RATE_PRESETS,
+  availableLyricModes,
+  fetchLyrics,
+  formatLyricOffset,
+  formatPlaybackRate,
+  getTrackLyricOffset,
+  listManualSourceOptions,
+  player,
+  resolveEffectiveLyricMode,
+  supportedQualitiesForTrack,
+  type LyricDisplayMode,
+  type LyricLine,
+  type ManualSourceTarget,
+  type QualityLevel,
+} from '../../core';
 import {
   appStore,
   openTrackPlaylistModal,
   broadcastTogetherState,
+  dislikeTrack,
+  getSleepTimerLabel,
   isTrackLiked,
   navigate,
   isTrackDownloading,
   requestDownloadTrack,
+  setCurrentTrackLyricOffset,
+  setPlaybackSpeed,
   showToast,
+  switchCurrentAudioQuality,
+  switchCurrentAudioSource,
   toggleLikeTrack,
   trackKey,
   updateSettings,
 } from '../state/appStore';
 import {
   formatTime,
-  getPlatformColor,
+  getPlatformBadgeStyle,
   getPlatformLabel,
+  isLocalPlatform,
   isTauriRuntime,
   isXimalayaPlatform,
   toChineseError,
@@ -38,20 +60,65 @@ const lyricsLoading = ref(false);
 const lyricsError = ref('');
 const lyricFontSize = ref<'sm' | 'md' | 'lg'>('md');
 const lyricsContainerRef = ref<HTMLElement | null>(null);
-const resolvedSourceHint = ref('');
-const probingSource = ref(false);
+const openPopover = ref<'source' | 'quality' | 'speed' | 'offset' | null>(null);
 
 let lyricsReqToken = 0;
 let manualScrollUntil = 0;
 
 const current = computed(() => player.state.current);
 const isXimalaya = computed(() => isXimalayaPlatform(current.value?.platform));
+const isLocal = computed(() => isLocalPlatform(current.value?.platform));
 const hasWordTiming = computed(() => lyrics.value.some((l) => l.words && l.words.length > 0));
 const tauriEnv = computed(() => isTauriRuntime());
 
+const trackLyricOffset = computed(() => {
+  void appStore.lyricOffsetVersion;
+  return getTrackLyricOffset(current.value);
+});
+
+const lyricModeChoices = computed(() => availableLyricModes(lyrics.value));
+const effectiveLyricMode = computed<LyricDisplayMode>(() =>
+  resolveEffectiveLyricMode(appStore.settings.lyricDisplayMode, lyrics.value),
+);
+
+const lyricModeLabelMap: Record<LyricDisplayMode, string> = {
+  original: '原文',
+  bilingual: '双语',
+  translation: '翻译',
+  romanization: '音译',
+};
+
+const manualSourceOptions = computed(() => {
+  void appStore.sources;
+  return listManualSourceOptions(current.value);
+});
+
+const supportedQualities = computed(() => supportedQualitiesForTrack(current.value));
+const activeQualityLabel = computed(() => {
+  if (player.state.quality === 'flac') return 'FLAC';
+  if (player.state.quality === '128k') return '128K';
+  return '320K';
+});
+
+const activeSourceDisplay = computed(() => {
+  const s = player.state.activeSource;
+  if (!s) return '切换音源';
+  const ext = s.extension ? ` · ${s.extension.toUpperCase()}` : '';
+  return `${s.name}${ext}`;
+});
+
+const sleepLabel = computed(() => getSleepTimerLabel());
+const rateLabel = computed(() => formatPlaybackRate(player.state.playbackRate));
+
+const qualityChoices: { id: QualityLevel; label: string; sub: string }[] = [
+  { id: '128k', label: '标准 128K', sub: '流畅省流' },
+  { id: '320k', label: '高品 320K', sub: '均衡清晰' },
+  { id: 'flac', label: '无损 FLAC', sub: '视平台与音源支持' },
+];
+
 const activeLineIndex = computed(() => {
   if (!lyrics.value.length) return -1;
-  const pos = player.state.positionSec + 0.12;
+  const pos = player.state.positionSec + trackLyricOffset.value + 0.12;
   let active = -1;
   for (let i = 0; i < lyrics.value.length; i++) {
     if (lyrics.value[i].timeSec <= pos) {
@@ -61,6 +128,66 @@ const activeLineIndex = computed(() => {
     }
   }
   return active;
+});
+
+function closePopoverOutside(e: MouseEvent): void {
+  const target = e.target as HTMLElement | null;
+  if (target?.closest('.np-pop-wrap')) return;
+  openPopover.value = null;
+  document.removeEventListener('mousedown', closePopoverOutside, true);
+}
+
+function togglePopover(kind: 'source' | 'quality' | 'speed' | 'offset'): void {
+  if (openPopover.value === kind) {
+    openPopover.value = null;
+    document.removeEventListener('mousedown', closePopoverOutside, true);
+    return;
+  }
+  openPopover.value = kind;
+  document.addEventListener('mousedown', closePopoverOutside, true);
+}
+
+function closePopover(): void {
+  openPopover.value = null;
+  document.removeEventListener('mousedown', closePopoverOutside, true);
+}
+
+function cycleLyricMode(): void {
+  const modes = lyricModeChoices.value;
+  if (modes.length <= 1) return;
+  const idx = modes.indexOf(effectiveLyricMode.value);
+  const next = modes[(idx + 1) % modes.length];
+  updateSettings('lyricDisplayMode', next);
+}
+
+function nudgeOffset(delta: number): void {
+  if (!current.value) return;
+  setCurrentTrackLyricOffset(current.value, trackLyricOffset.value + delta);
+}
+
+function resetOffset(): void {
+  if (!current.value) return;
+  setCurrentTrackLyricOffset(current.value, 0);
+}
+
+async function pickSource(target: ManualSourceTarget): Promise<void> {
+  closePopover();
+  await switchCurrentAudioSource(target);
+}
+
+async function pickQuality(level: QualityLevel): Promise<void> {
+  closePopover();
+  if (level === player.state.quality) return;
+  await switchCurrentAudioQuality(level);
+}
+
+function pickRate(rate: number): void {
+  setPlaybackSpeed(rate);
+  closePopover();
+}
+
+onBeforeUnmount(() => {
+  document.removeEventListener('mousedown', closePopoverOutside, true);
 });
 
 const modeIcon = computed(() => {
@@ -109,7 +236,7 @@ async function loadLyricsForCurrent(): Promise<void> {
 function wordProgress(line: LyricLine, lineIndex: number, wordIndex: number): number {
   const words = line.words;
   if (!words || !words.length) return 0;
-  const pos = player.state.positionSec;
+  const pos = player.state.positionSec + trackLyricOffset.value;
   const start = words[wordIndex].timeSec;
   let end = words[wordIndex + 1]?.timeSec;
   if (end === undefined) {
@@ -122,7 +249,7 @@ function wordProgress(line: LyricLine, lineIndex: number, wordIndex: number): nu
 }
 
 function seekToLine(line: LyricLine): void {
-  player.seek(line.timeSec);
+  player.seek(Math.max(0, line.timeSec - trackLyricOffset.value));
   broadcastTogetherState('seek');
 }
 
@@ -179,35 +306,10 @@ function handleSeek(sec: number): void {
   broadcastTogetherState('seek');
 }
 
-async function inspectAudioSource(): Promise<void> {
-  const track = current.value;
-  if (!track || probingSource.value) return;
-  const playing = player.resolved;
-  if (playing) {
-    const ext = playing.extension ? ` · ${playing.extension.toUpperCase()}` : '';
-    resolvedSourceHint.value = `${playing.sourceName}${ext}`;
-    showToast(`当前播放音源：${resolvedSourceHint.value}`, 'success');
-    return;
-  }
-  probingSource.value = true;
-  try {
-    const qualityMap = { standard: '128k', high: '320k', 'very-high': '320k', lossless: 'flac' } as const;
-    const resolved = await resolveTrack(track, qualityMap[appStore.settings.audioQuality]);
-    const ext = resolved.extension ? ` · ${resolved.extension.toUpperCase()}` : '';
-    resolvedSourceHint.value = `${resolved.sourceName}${ext}`;
-    showToast(`当前可用音源：${resolvedSourceHint.value}`, 'success');
-  } catch (err) {
-    resolvedSourceHint.value = '';
-    showToast(`检测音源失败：${toChineseError(err)}`, 'error');
-  } finally {
-    probingSource.value = false;
-  }
-}
-
 watch(
   () => trackKey(player.state.current),
   () => {
-    resolvedSourceHint.value = '';
+    closePopover();
     void loadLyricsForCurrent();
   },
   { immediate: true },
@@ -248,7 +350,7 @@ watch(
             <Icons name="chevron-down" :size="22" />
           </button>
           <span class="stage-tag">沉浸式逐字歌词舞台</span>
-          <span class="np-source-badge" :style="{ borderColor: getPlatformColor(current.platform) }">
+          <span class="np-source-badge badge-platform" :style="getPlatformBadgeStyle(current.platform)">
             {{ getPlatformLabel(current.platform) }}
           </span>
           <span v-if="isXimalaya" class="np-source-badge">喜马拉雅 · 断点续播 / 字幕</span>
@@ -260,6 +362,43 @@ watch(
         <div class="np-drag-spacer" data-tauri-drag-region />
 
         <div class="np-header-right">
+          <!-- 翻译/音译/双语切换：仅当当前歌词有译文或音译数据时显示 -->
+          <button
+            v-if="lyricModeChoices.length > 1"
+            type="button"
+            class="np-chip-btn"
+            :class="{ active: effectiveLyricMode !== 'original' }"
+            title="切换歌词语言模式（原文 / 双语 / 翻译 / 音译）"
+            @click="cycleLyricMode"
+          >
+            <Icons name="translate" :size="13" />
+            <span>{{ lyricModeLabelMap[effectiveLyricMode] }}</span>
+          </button>
+
+          <!-- 歌词单曲偏移微调 -->
+          <div v-if="lyrics.length && !isXimalaya" class="np-pop-wrap">
+            <button
+              type="button"
+              class="np-chip-btn tabular"
+              :class="{ active: trackLyricOffset !== 0 }"
+              title="调整当前歌曲歌词时间偏移（持久化到单曲）"
+              :aria-expanded="openPopover === 'offset'"
+              @click="togglePopover('offset')"
+            >
+              偏移 {{ formatLyricOffset(trackLyricOffset) }}
+            </button>
+            <div v-if="openPopover === 'offset'" class="np-popover np-popover-down np-offset-pop">
+              <div class="np-pop-head">单曲歌词偏移（正值提前）</div>
+              <div class="np-offset-controls">
+                <button type="button" class="np-offset-btn tabular" @click="nudgeOffset(-0.5)">-0.5s</button>
+                <button type="button" class="np-offset-btn tabular" @click="nudgeOffset(-0.1)">-0.1s</button>
+                <button type="button" class="np-offset-btn" :disabled="trackLyricOffset === 0" @click="resetOffset">重置</button>
+                <button type="button" class="np-offset-btn tabular" @click="nudgeOffset(0.1)">+0.1s</button>
+                <button type="button" class="np-offset-btn tabular" @click="nudgeOffset(0.5)">+0.5s</button>
+              </div>
+            </div>
+          </div>
+
           <button
             type="button"
             class="np-chip-btn"
@@ -360,19 +499,115 @@ watch(
               <span>打开专辑</span>
             </button>
 
+            <!-- 手动切音源（保进度） -->
+            <div class="np-pop-wrap">
+              <button
+                type="button"
+                class="np-action-pill"
+                :disabled="player.state.switchingAudio || manualSourceOptions.length <= 1"
+                title="手动切换播放音源（保留当前进度）"
+                :aria-expanded="openPopover === 'source'"
+                @click="togglePopover('source')"
+              >
+                <Icons :name="player.state.switchingAudio ? 'loader' : 'waveform'" :size="15" :class="{ spin: player.state.switchingAudio }" />
+                <span>{{ player.state.switchingAudio ? '切换中…' : activeSourceDisplay }}</span>
+              </button>
+              <div v-if="openPopover === 'source'" class="np-popover np-popover-up" role="menu" aria-label="切换音源">
+                <div class="np-pop-head">手动切换音源（保持播放进度）</div>
+                <button
+                  v-for="(opt, idx) in manualSourceOptions"
+                  :key="`${opt.kind}_${idx}`"
+                  type="button"
+                  class="np-pop-item"
+                  @click="pickSource(opt.target)"
+                >
+                  <span class="ellipsis">{{ opt.label }}</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- 音质徽标快捷切换 -->
+            <div v-if="supportedQualities.length" class="np-pop-wrap">
+              <button
+                type="button"
+                class="np-action-pill tabular"
+                :class="{ active: player.state.quality === 'flac' }"
+                :disabled="player.state.switchingAudio"
+                title="快捷切换音质（失败自动回退）"
+                :aria-expanded="openPopover === 'quality'"
+                @click="togglePopover('quality')"
+              >
+                <span>音质 · {{ activeQualityLabel }}</span>
+              </button>
+              <div v-if="openPopover === 'quality'" class="np-popover np-popover-up" role="menu" aria-label="切换音质">
+                <button
+                  v-for="q in qualityChoices"
+                  :key="q.id"
+                  type="button"
+                  class="np-pop-item"
+                  :class="{ active: player.state.quality === q.id }"
+                  :disabled="!supportedQualities.includes(q.id)"
+                  @click="pickQuality(q.id)"
+                >
+                  <span>{{ q.label }}</span>
+                  <span class="np-pop-sub">{{ supportedQualities.includes(q.id) ? q.sub : '不支持' }}</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- 倍速切换 -->
+            <div class="np-pop-wrap">
+              <button
+                type="button"
+                class="np-action-pill tabular"
+                :class="{ active: player.state.playbackRate !== 1 }"
+                title="切换播放倍速（保持原音调）"
+                :aria-expanded="openPopover === 'speed'"
+                @click="togglePopover('speed')"
+              >
+                <Icons name="speed" :size="15" />
+                <span>{{ rateLabel }}</span>
+              </button>
+              <div v-if="openPopover === 'speed'" class="np-popover np-popover-up np-speed-pop" role="menu" aria-label="播放倍速">
+                <button
+                  v-for="r in PLAYBACK_RATE_PRESETS"
+                  :key="r"
+                  type="button"
+                  class="np-pop-item tabular"
+                  :class="{ active: player.state.playbackRate === r }"
+                  @click="pickRate(r)"
+                >
+                  <span>{{ formatPlaybackRate(r) }}</span>
+                  <Icons v-if="player.state.playbackRate === r" name="check" :size="14" />
+                </button>
+              </div>
+            </div>
+
+            <!-- 睡眠定时 -->
+            <button
+              type="button"
+              class="np-action-pill tabular"
+              :class="{ active: Boolean(appStore.sleepTimer) }"
+              title="设置睡眠定时"
+              @click="appStore.sleepTimerModalOpen = true"
+            >
+              <Icons name="moon" :size="15" />
+              <span>{{ sleepLabel || '定时' }}</span>
+            </button>
+
+            <!-- 不喜欢屏蔽 -->
             <button
               type="button"
               class="np-action-pill"
-              :disabled="probingSource"
-              title="查看当前曲目解析到的可用音源"
-              @click="inspectAudioSource"
+              title="不喜欢这首歌并屏蔽跳过"
+              @click="dislikeTrack(current)"
             >
-              <Icons name="waveform" :size="15" />
-              <span>{{ probingSource ? '检测中…' : resolvedSourceHint || '音源信息' }}</span>
+              <Icons name="thumbs-down" :size="15" />
+              <span>不喜欢</span>
             </button>
 
             <button
-              v-if="!isXimalaya"
+              v-if="!isXimalaya && !isLocal"
               type="button"
               class="np-action-pill"
               :disabled="isTrackDownloading(current)"
@@ -383,7 +618,7 @@ watch(
               <span>下载</span>
             </button>
             <button
-              v-else
+              v-else-if="isXimalaya"
               type="button"
               class="np-action-pill is-restricted"
               disabled
@@ -433,22 +668,39 @@ watch(
               @click="seekToLine(line)"
             >
               <span class="lyric-time tabular">{{ formatTime(line.timeSec) }}</span>
-              <span class="lyric-text">
-                <template
-                  v-if="appStore.settings.preferWordLyrics && line.words && line.words.length && idx === activeLineIndex"
-                >
-                  <span
-                    v-for="(w, wi) in line.words"
-                    :key="wi"
-                    class="lyric-word"
-                    :style="`--word-fill: ${Math.round(wordProgress(line, idx, wi) * 100)}%`"
+              <span class="lyric-body">
+                <span class="lyric-text">
+                  <template v-if="effectiveLyricMode === 'translation' && line.translation">
+                    {{ line.translation }}
+                  </template>
+                  <template
+                    v-else-if="appStore.settings.preferWordLyrics && line.words && line.words.length && idx === activeLineIndex"
                   >
-                    {{ w.text }}
-                  </span>
-                </template>
-                <template v-else>
-                  {{ line.text }}
-                </template>
+                    <span
+                      v-for="(w, wi) in line.words"
+                      :key="wi"
+                      class="lyric-word"
+                      :style="`--word-fill: ${Math.round(wordProgress(line, idx, wi) * 100)}%`"
+                    >
+                      {{ w.text }}
+                    </span>
+                  </template>
+                  <template v-else>
+                    {{ line.text }}
+                  </template>
+                </span>
+                <span
+                  v-if="effectiveLyricMode === 'bilingual' && line.translation"
+                  class="lyric-subtext"
+                >
+                  {{ line.translation }}
+                </span>
+                <span
+                  v-else-if="effectiveLyricMode === 'romanization' && line.romanization"
+                  class="lyric-subtext"
+                >
+                  {{ line.romanization }}
+                </span>
               </span>
             </button>
           </div>
@@ -600,6 +852,9 @@ watch(
 }
 
 .np-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   height: 30px;
   padding: 0 11px;
   border-radius: var(--radius-sm);
@@ -608,6 +863,137 @@ watch(
   color: var(--color-fg-muted);
   background: var(--color-muted);
   transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+}
+
+.np-pop-wrap {
+  position: relative;
+}
+
+.np-popover {
+  position: absolute;
+  right: 0;
+  min-width: 196px;
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--color-card);
+  box-shadow: var(--shadow-dropdown);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 120;
+  text-align: left;
+  animation: motionPopIn var(--motion-duration-fast) var(--motion-ease) both;
+}
+
+.np-popover-down {
+  top: calc(100% + 8px);
+}
+
+.np-popover-up {
+  bottom: calc(100% + 8px);
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
+}
+
+.np-speed-pop {
+  min-width: 116px;
+}
+
+.np-offset-pop {
+  min-width: 284px;
+  padding: 10px;
+}
+
+.np-pop-head {
+  font-size: 11px;
+  color: var(--color-fg-subtle);
+  padding: 4px 8px 6px;
+}
+
+.np-pop-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  color: var(--color-fg);
+  text-align: left;
+  transition: background-color var(--dur-fast) var(--ease-standard);
+}
+
+.np-pop-item:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.np-pop-item.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.np-pop-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.np-pop-sub {
+  font-size: 11px;
+  color: var(--color-fg-subtle);
+}
+
+.np-offset-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: space-between;
+}
+
+.np-offset-btn {
+  flex: 1;
+  height: 30px;
+  border-radius: var(--radius-sm);
+  background: var(--color-muted);
+  color: var(--color-fg);
+  font-size: 12px;
+  font-weight: 600;
+  transition: background-color var(--dur-fast) var(--ease-standard);
+}
+
+.np-offset-btn:hover:not(:disabled) {
+  background: var(--color-muted-hover);
+}
+
+.np-offset-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.np-action-pill.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.lyric-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.lyric-subtext {
+  font-size: 0.62em;
+  line-height: 1.45;
+  font-weight: 500;
+  color: var(--color-fg-muted);
+  opacity: 0.88;
 }
 
 .np-chip-btn:hover {

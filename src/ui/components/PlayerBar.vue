@@ -1,22 +1,32 @@
 <script setup lang="ts">
-import { computed } from 'vue';
-import { player } from '../../core';
+import { computed, onBeforeUnmount, ref } from 'vue';
+import {
+  PLAYBACK_RATE_PRESETS,
+  formatPlaybackRate,
+  player,
+  supportedQualitiesForTrack,
+  type QualityLevel,
+} from '../../core';
 import {
   appStore,
   openTrackPlaylistModal,
   broadcastTogetherState,
   getActiveTogetherSummary,
+  getSleepTimerLabel,
   isAnyTogetherConnected,
   isTrackLiked,
   navigate,
   isTrackDownloading,
   requestDownloadTrack,
+  setPlaybackSpeed,
   showToast,
+  switchCurrentAudioQuality,
   toggleLikeTrack,
 } from '../state/appStore';
 import {
   getPlatformColor,
   getPlatformLabel,
+  isLocalPlatform,
   isXimalayaPlatform,
   toChineseError,
 } from '../utils/format';
@@ -27,6 +37,57 @@ import VolumeControl from './VolumeControl.vue';
 
 const current = computed(() => player.state.current);
 const isXimalaya = computed(() => isXimalayaPlatform(current.value?.platform));
+const isLocal = computed(() => isLocalPlatform(current.value?.platform));
+const sleepLabel = computed(() => getSleepTimerLabel());
+const rateLabel = computed(() => formatPlaybackRate(player.state.playbackRate));
+const supportedQualities = computed(() => supportedQualitiesForTrack(current.value));
+const activeQualityLabel = computed(() => {
+  if (player.state.quality === 'flac') return 'FLAC';
+  if (player.state.quality === '128k') return '128K';
+  return '320K';
+});
+
+const openPopover = ref<'speed' | 'quality' | null>(null);
+
+const qualityChoices: { id: QualityLevel; label: string; sub: string }[] = [
+  { id: '128k', label: '标准 128K', sub: '流畅省流' },
+  { id: '320k', label: '高品 320K', sub: '均衡清晰' },
+  { id: 'flac', label: '无损 FLAC', sub: '视平台与音源支持' },
+];
+
+function closePopoverOnOutside(e: MouseEvent): void {
+  const target = e.target as HTMLElement | null;
+  if (target?.closest('.bar-pop-wrap')) return;
+  openPopover.value = null;
+  document.removeEventListener('mousedown', closePopoverOnOutside, true);
+}
+
+function togglePopover(kind: 'speed' | 'quality'): void {
+  if (openPopover.value === kind) {
+    openPopover.value = null;
+    document.removeEventListener('mousedown', closePopoverOnOutside, true);
+    return;
+  }
+  openPopover.value = kind;
+  document.addEventListener('mousedown', closePopoverOnOutside, true);
+}
+
+function pickRate(rate: number): void {
+  setPlaybackSpeed(rate);
+  openPopover.value = null;
+  document.removeEventListener('mousedown', closePopoverOnOutside, true);
+}
+
+async function pickQuality(level: QualityLevel): Promise<void> {
+  openPopover.value = null;
+  document.removeEventListener('mousedown', closePopoverOnOutside, true);
+  if (level === player.state.quality) return;
+  await switchCurrentAudioQuality(level);
+}
+
+onBeforeUnmount(() => {
+  document.removeEventListener('mousedown', closePopoverOnOutside, true);
+});
 
 const modeMeta = computed(() => {
   switch (player.state.mode) {
@@ -225,7 +286,7 @@ function openNowPlaying(focusLyrics = false): void {
         </div>
       </div>
 
-      <!-- 右侧：一起听、加歌单、下载、队列 -->
+      <!-- 右侧：一起听、音质、倍速、睡眠定时、加歌单、下载、队列 -->
       <div class="bar-right">
         <button
           v-if="isAnyTogetherConnected()"
@@ -235,6 +296,77 @@ function openNowPlaying(focusLyrics = false): void {
           @click="navigate({ name: 'together' })"
         >
           {{ getActiveTogetherSummary() }}
+        </button>
+
+        <!-- 快捷音质徽标 -->
+        <div v-if="current && supportedQualities.length" class="bar-pop-wrap">
+          <button
+            type="button"
+            class="bar-mini-pill tabular"
+            :class="{ active: player.state.quality === 'flac' }"
+            :disabled="player.state.switchingAudio"
+            :title="`切换音质（当前 ${activeQualityLabel}）`"
+            :aria-label="`切换音质，当前 ${activeQualityLabel}`"
+            :aria-expanded="openPopover === 'quality'"
+            @click="togglePopover('quality')"
+          >
+            {{ player.state.switchingAudio ? '切换中' : activeQualityLabel }}
+          </button>
+          <div v-if="openPopover === 'quality'" class="bar-popover" role="menu" aria-label="选择播放音质">
+            <button
+              v-for="q in qualityChoices"
+              :key="q.id"
+              type="button"
+              class="bar-pop-item"
+              :class="{ active: player.state.quality === q.id }"
+              :disabled="!supportedQualities.includes(q.id)"
+              @click="pickQuality(q.id)"
+            >
+              <span>{{ q.label }}</span>
+              <span class="bar-pop-sub">{{ supportedQualities.includes(q.id) ? q.sub : '不支持' }}</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 倍速快捷切换 -->
+        <div class="bar-pop-wrap">
+          <button
+            type="button"
+            class="bar-mini-pill tabular"
+            :class="{ active: player.state.playbackRate !== 1 }"
+            :title="`播放倍速（当前 ${rateLabel}，保持原音调）`"
+            :aria-label="`播放倍速，当前 ${rateLabel}`"
+            :aria-expanded="openPopover === 'speed'"
+            @click="togglePopover('speed')"
+          >
+            {{ rateLabel }}
+          </button>
+          <div v-if="openPopover === 'speed'" class="bar-popover bar-popover-speed" role="menu" aria-label="选择播放倍速">
+            <button
+              v-for="r in PLAYBACK_RATE_PRESETS"
+              :key="r"
+              type="button"
+              class="bar-pop-item tabular"
+              :class="{ active: player.state.playbackRate === r }"
+              @click="pickRate(r)"
+            >
+              <span>{{ formatPlaybackRate(r) }}</span>
+              <Icons v-if="player.state.playbackRate === r" name="check" :size="14" />
+            </button>
+          </div>
+        </div>
+
+        <!-- 睡眠定时 -->
+        <button
+          type="button"
+          class="bar-sleep-btn"
+          :class="{ active: Boolean(appStore.sleepTimer) }"
+          :title="sleepLabel ? `睡眠定时：${sleepLabel}` : '睡眠定时'"
+          :aria-label="sleepLabel ? `睡眠定时剩余 ${sleepLabel}` : '打开睡眠定时'"
+          @click="appStore.sleepTimerModalOpen = true"
+        >
+          <Icons name="moon" :size="15" />
+          <span v-if="sleepLabel" class="bar-sleep-text tabular">{{ sleepLabel }}</span>
         </button>
 
         <button
@@ -249,7 +381,7 @@ function openNowPlaying(focusLyrics = false): void {
         </button>
 
         <button
-          v-if="!isXimalaya"
+          v-if="!isXimalaya && !isLocal"
           type="button"
           class="btn-icon"
           :disabled="!current || isTrackDownloading(current)"
@@ -260,7 +392,7 @@ function openNowPlaying(focusLyrics = false): void {
           <Icons name="download" :size="17" />
         </button>
         <button
-          v-else
+          v-else-if="isXimalaya"
           type="button"
           class="btn-icon is-restricted"
           disabled
@@ -289,7 +421,8 @@ function openNowPlaying(focusLyrics = false): void {
 <style scoped>
 .player-bar {
   position: relative;
-  width: 100%;
+  margin-left: var(--rail-w);
+  width: auto;
   height: var(--dock-h);
   flex-shrink: 0;
   z-index: 45;
@@ -297,6 +430,7 @@ function openNowPlaying(focusLyrics = false): void {
   flex-direction: column;
   background: var(--chrome-dock-bg);
   border-top: 1px solid var(--border);
+  transition: margin-left var(--dur-rail) var(--ease-rail);
 }
 
 .bar-progress-wrap {
@@ -311,9 +445,9 @@ function openNowPlaying(focusLyrics = false): void {
 .bar-body {
   flex: 1;
   display: grid;
-  grid-template-columns: minmax(210px, 1.15fr) minmax(240px, auto) minmax(210px, 1.15fr);
+  grid-template-columns: minmax(200px, 1.1fr) minmax(220px, auto) minmax(240px, 1.2fr);
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   padding: 6px 18px 4px;
 }
 
@@ -435,7 +569,118 @@ function openNowPlaying(focusLyrics = false): void {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 5px;
+  gap: 4px;
+}
+
+.bar-pop-wrap {
+  position: relative;
+}
+
+.bar-mini-pill {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--color-muted);
+  color: var(--color-fg-muted);
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
+}
+
+.bar-mini-pill:hover:not(:disabled) {
+  background: var(--color-muted-hover);
+  color: var(--color-fg);
+}
+
+.bar-mini-pill.active {
+  border-color: transparent;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.bar-sleep-btn {
+  height: 28px;
+  padding: 0 7px;
+  border-radius: var(--radius-sm);
+  color: var(--color-fg-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+}
+
+.bar-sleep-btn:hover {
+  background: var(--surface-hover);
+  color: var(--color-fg);
+}
+
+.bar-sleep-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.bar-sleep-text {
+  font-size: 11px;
+}
+
+.bar-popover {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  right: 0;
+  min-width: 176px;
+  padding: 5px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--color-card);
+  box-shadow: var(--shadow-dropdown);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 90;
+  animation: motionPopIn var(--motion-duration-fast) var(--motion-ease) both;
+}
+
+.bar-popover-speed {
+  min-width: 112px;
+}
+
+.bar-pop-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12.5px;
+  color: var(--color-fg);
+  text-align: left;
+  transition: background-color var(--dur-fast) var(--ease-standard);
+}
+
+.bar-pop-item:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.bar-pop-item.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.bar-pop-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.bar-pop-sub {
+  font-size: 11px;
+  color: var(--color-fg-subtle);
 }
 
 .together-pill {

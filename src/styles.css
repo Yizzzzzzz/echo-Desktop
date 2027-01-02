@@ -476,31 +476,30 @@ a {
    ============================================================================ */
 .echo-shell {
   position: relative;
-  display: grid;
-  grid-template-columns: var(--rail-w) minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr);
   width: 100vw;
   height: 100vh;
   overflow: hidden;
   background-color: var(--color-bg);
   isolation: isolate;
-  transition: grid-template-columns var(--dur-rail) var(--ease-rail);
 }
 
 .echo-shell.rail-collapsed {
   --rail-w: var(--rail-w-collapsed);
-  grid-template-columns: var(--rail-w-collapsed) minmax(0, 1fr);
 }
 
 .echo-shell.rail-no-transition,
 .echo-shell.rail-no-transition .left-rail,
-.echo-shell.rail-no-transition .left-rail * {
+.echo-shell.rail-no-transition .left-rail *,
+.echo-shell.rail-no-transition .topbar,
+.echo-shell.rail-no-transition .player-bar,
+.echo-shell.rail-no-transition .view-stage {
   transition: none !important;
 }
 
 .echo-main-column {
   display: flex;
   flex-direction: column;
+  width: 100%;
   min-width: 0;
   min-height: 0;
   height: 100%;
@@ -515,7 +514,7 @@ a {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: calc(var(--topbar-h) + 18px) 28px 32px;
+  padding: calc(var(--topbar-h) + 18px) 28px 32px calc(var(--rail-w) + 28px);
   scroll-padding-top: calc(var(--topbar-h) + 16px);
   scroll-padding-bottom: 32px;
   position: relative;
@@ -750,6 +749,15 @@ a {
   background: var(--accent-soft);
 }
 
+.btn-icon.is-liked {
+  color: #e11d48;
+}
+
+.btn-icon.is-liked:hover:not(:disabled) {
+  color: #e11d48;
+  background: rgba(225, 29, 72, 0.12);
+}
+
 .btn-icon.is-restricted {
   color: var(--color-destructive);
   background: var(--color-destructive-soft);
@@ -844,6 +852,15 @@ a {
 .badge-danger {
   background: var(--color-destructive-soft);
   color: var(--color-destructive);
+}
+
+.badge-platform {
+  color: var(--platform-color, var(--accent));
+  background: var(--platform-bg, var(--accent-soft));
+}
+
+:root[data-theme='light'] .badge-platform {
+  color: var(--platform-fg-light, var(--platform-color, var(--accent)));
 }
 
 .ellipsis {
@@ -950,12 +967,24 @@ a {
   transition: background-color var(--dur-fast) var(--ease-standard);
 }
 
+.pl-track-list .track-row:not(.track-table-head),
+.track-list-wrap .track-row,
+.track-list .track-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 58px;
+  contain: layout style;
+}
+
 .track-row:hover {
   background: var(--surface-hover);
 }
 
 .track-row.playing {
   background: var(--surface-active);
+}
+
+.track-row.is-blocked {
+  opacity: 0.56;
 }
 
 .track-row.locate-flash {
@@ -1021,7 +1050,7 @@ a {
     display: none;
   }
   .echo-viewport {
-    padding: calc(var(--topbar-h) + 14px) 16px 24px;
+    padding: calc(var(--topbar-h) + 14px) 16px 24px calc(var(--rail-w) + 16px);
   }
 }
 

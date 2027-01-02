@@ -1,41 +1,71 @@
-import { reactive, ref, watch } from 'vue';
+import { computed, reactive, ref, watch } from 'vue';
 import {
+  addBlockedArtist,
+  addBlockedTrack,
+  advanceSleepTimerOnNaturalEnd,
   cancelDownload,
   clearListeningBuckets,
   deleteSources,
   discoverLanRooms,
   downloadTrack,
+  formatPlaybackRate,
+  formatSleepTimerLabel,
   getAccounts,
   getHomeSectionOrder,
   getStats,
   homeSectionDefaults,
+  importBrowserAudioFiles,
   importSource,
+  isSleepTimerExpired,
+  isTrackBlockedInState,
   joinLanTogether,
   joinTogether,
   listSources,
+  loadBlocklist,
   loadJSON,
+  loadLocalLibrary,
   neteaseLikedSongIds,
   openDownloadDirectory,
+  pickLocalAudioFilesNative,
+  pickLocalMusicFolderNative,
   playDownloaded,
   player,
   probeSources,
   refreshAccountProfile,
   refreshMissingAccountProfiles,
+  registerLocalMusicPathsNative,
   removeAccount,
+  removeBlockedArtist,
+  removeBlockedTrack,
   restoreDefaultSources,
   saveAccount,
+  saveBlocklist,
   saveJSON,
+  saveLocalLibrary,
+  scanLocalPathsNative,
   setHomeSectionOrder,
   setNeteaseSongLiked,
   setSourceEnabled,
+  setTrackLyricOffset,
+  sleepTimerFadeMultiplier,
   syncAccountPlaylists,
+  syncBrowserMediaSession,
+  syncNativeGlobalShortcuts,
   type AccountPlaylist,
   type AccountState,
+  type BlocklistState,
   type HomeGroup,
   type LanEvent,
   type LanRoom,
+  type LocalImportReport,
+  type LocalLibraryItem,
+  type LyricDisplayMode,
+  type ManualSourceTarget,
   type PlatformId,
   type Playlist,
+  type QualityLevel,
+  type ShortcutAction,
+  type SleepTimerSpec,
   type SourceScript,
   type Track,
 } from '../../core';
@@ -52,6 +82,15 @@ import {
 } from '../utils/format';
 
 import { closeDecision, resolveTheme, themePreference, type CloseMode, type GlassThemeId, type ColorModePref } from '../../core/desktop';
+import {
+  cancelInAppUpdate,
+  checkStartupUpdate,
+  getIgnoredUpdateVersion,
+  setIgnoredUpdateVersion,
+  startInAppUpdate,
+  type PcUpdate,
+  type UpdateDownloadProgress,
+} from '../../core/updates';
 export type { GlassThemeId, ColorModePref };
 
 export type ThemePresetId =
@@ -189,10 +228,16 @@ export interface PlayEventRecord {
   seconds: number;
 }
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 export interface ToastItem {
   id: number;
   type: 'info' | 'success' | 'error';
   message: string;
+  action?: ToastAction;
 }
 
 export interface TogetherLogItem {
@@ -216,6 +261,10 @@ interface PersistedSettings {
   coverAccentEnabled: boolean;
   moodProgressEnabled: boolean;
   preferWordLyrics: boolean;
+  lyricDisplayMode: LyricDisplayMode;
+  skipBlockedTracks: boolean;
+  mediaKeysEnabled: boolean;
+  globalShortcutsEnabled: boolean;
   reducedMotion: boolean;
   audioQuality: AudioQualityPref;
   ximalayaResumeEnabled: boolean;
@@ -247,6 +296,10 @@ const DEFAULT_SETTINGS: PersistedSettings = {
   coverAccentEnabled: true,
   moodProgressEnabled: true,
   preferWordLyrics: true,
+  lyricDisplayMode: 'bilingual',
+  skipBlockedTracks: true,
+  mediaKeysEnabled: true,
+  globalShortcutsEnabled: true,
   reducedMotion: false,
   audioQuality: 'high',
   ximalayaResumeEnabled: true,
@@ -274,6 +327,7 @@ function loadInitialSettings(): PersistedSettings {
 let toastSeq = 1;
 let togetherLogSeq = 1;
 let initialized = false;
+let sleepTimerInterval: ReturnType<typeof setInterval> | null = null;
 let togetherConn: { send: (e: any) => void; close: () => void } | null = null;
 let lanConn: {
   close(): void;
@@ -324,12 +378,34 @@ export const appStore = reactive({
   nowPlayingOpen: false,
   nowPlayingFocusLyrics: false,
   queueOpen: false,
+  sleepTimerModalOpen: false,
   qrModalPlatform: null as PlatformId | null,
   qrModalForceRescan: false,
   addToPlaylistTracks: null as Track[] | null,
   onAddedToLiked: null as (() => void) | null,
   createPlaylistModalOpen: false,
   biliPartsModal: null as { bvid: string; title: string } | null,
+
+  // 睡眠定时状态
+  sleepTimer: null as SleepTimerSpec | null,
+  sleepTimerNow: Date.now(),
+
+  // 歌词单曲偏移刷新版本
+  lyricOffsetVersion: 0,
+
+  // 不喜欢 / 屏蔽管理
+  blocklist: loadBlocklist() as BlocklistState,
+
+  // 本地导入音乐库
+  localMusic: loadLocalLibrary() as LocalLibraryItem[],
+  localMusicImporting: false,
+
+  // 全局快捷键与媒体键注册状态
+  shortcutStatus: {
+    registered: [] as string[],
+    warnings: [] as string[],
+    error: '',
+  },
 
   // 持久化设置
   settings: loadInitialSettings(),
@@ -408,6 +484,16 @@ export const appStore = reactive({
 
   // 通知 Toast
   toasts: [] as ToastItem[],
+
+  // 应用内更新状态（启动静默检查 + 流式下载校验安装）
+  update: {
+    available: null as PcUpdate | null,
+    modalOpen: false,
+    status: 'idle' as 'idle' | 'downloading' | 'verifying' | 'launching' | 'error',
+    progress: null as UpdateDownloadProgress | null,
+    error: '',
+    ignoredVersion: getIgnoredUpdateVersion(),
+  },
 });
 
 export const searchInputRef = ref<HTMLInputElement | null>(null);
@@ -450,16 +536,23 @@ export function goForward(): void {
   if (canGoForward()) appStore.historyIndex += 1;
 }
 
-export function showToast(message: string, type: ToastItem['type'] = 'info', durationMs = 3400): void {
+export function showToast(
+  message: string,
+  type: ToastItem['type'] = 'info',
+  durationMs = 3400,
+  action?: ToastAction,
+): void {
   const id = toastSeq++;
-  appStore.toasts.push({ id, type, message });
+  appStore.toasts.push({ id, type, message, action });
   if (appStore.toasts.length > 4) {
     appStore.toasts.shift();
   }
-  window.setTimeout(() => {
-    const idx = appStore.toasts.findIndex((t) => t.id === id);
-    if (idx !== -1) appStore.toasts.splice(idx, 1);
-  }, durationMs);
+  if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+    window.setTimeout(() => {
+      const idx = appStore.toasts.findIndex((t) => t.id === id);
+      if (idx !== -1) appStore.toasts.splice(idx, 1);
+    }, durationMs);
+  }
 }
 
 export function dismissToast(id: number): void {
@@ -555,6 +648,9 @@ export function updateSettings<K extends keyof PersistedSettings>(key: K, value:
   }
   persistSettings();
   if (key === 'audioQuality') player.setQuality(quality());
+  if (key === 'mediaKeysEnabled' || key === 'globalShortcutsEnabled') {
+    void syncShortcutSettings();
+  }
   if (
     key === 'glassTheme' ||
     key === 'colorMode' ||
@@ -961,10 +1057,33 @@ function replacePlaylist(target: Playlist, changes: Partial<Playlist>) {
   return saveLibrary('localPlaylists', appStore.localPlaylists.map(p => p.id === target.id ? { ...p, ...changes } : p));
 }
 
+const likedTrackKeySet = computed(() => {
+  const set = new Set<string>();
+  for (const t of appStore.likedTracks) {
+    set.add(trackKey(t));
+  }
+  return set;
+});
+
 export function isTrackLiked(track: Track | undefined | null): boolean {
   if (!track) return false;
+  return likedTrackKeySet.value.has(trackKey(track));
+}
+
+export function isTrackKeyLiked(key: string): boolean {
+  if (!key) return false;
+  return likedTrackKeySet.value.has(key);
+}
+
+export function restoreLikedTrack(track: Track, index = 0): boolean {
   const k = trackKey(track);
-  return appStore.likedTracks.some((t) => trackKey(t) === k);
+  if (likedTrackKeySet.value.has(k)) return true;
+  const next = appStore.likedTracks.slice();
+  const safeIdx = Math.max(0, Math.min(index, next.length));
+  next.splice(safeIdx, 0, { ...track });
+  if (!saveLibrary('likedTracks', next)) return false;
+  showToast(`已恢复「${track.title}」到我喜欢`, 'success');
+  return true;
 }
 
 export function openTrackPlaylistModal(track: Track): void {
@@ -994,11 +1113,19 @@ export function toggleLikeTrack(track: Track): void {
   const k = trackKey(track);
   const idx = appStore.likedTracks.findIndex((t) => trackKey(t) === k);
   const next = appStore.likedTracks.slice();
-  if (idx >= 0) next.splice(idx, 1);
-  else next.unshift({ ...track });
+  const removed = idx >= 0 ? next.splice(idx, 1)[0] : null;
+  if (!removed) next.unshift({ ...track });
   if (!saveLibrary('likedTracks', next)) return;
-  if (idx >= 0) showToast(`已从「我喜欢」移除「${track.title}」`, 'info');
-  else showToast(`已收藏「${track.title}」到我喜欢`, 'success');
+  if (removed) {
+    showToast(`已从「我喜欢」移除「${track.title}」`, 'info', 4600, {
+      label: '撤销',
+      onClick: () => {
+        restoreLikedTrack(removed, idx);
+      },
+    });
+  } else {
+    showToast(`已收藏「${track.title}」到我喜欢`, 'success');
+  }
 }
 
 export function createLocalPlaylist(rawName: string): { ok: boolean; error?: string; playlist?: Playlist } {
@@ -1192,7 +1319,15 @@ export async function playTrackList(tracks: Track[], startIndex = 0): Promise<vo
     showToast('当前列表没有可播放的曲目', 'error');
     return;
   }
-  const safeIdx = Math.max(0, Math.min(Math.trunc(startIndex) || 0, tracks.length - 1));
+  let safeIdx = Math.max(0, Math.min(Math.trunc(startIndex) || 0, tracks.length - 1));
+  if (appStore.settings.skipBlockedTracks && tracks.length > 1 && isTrackBlocked(tracks[safeIdx])) {
+    const firstAllowed = tracks.findIndex((t) => !isTrackBlocked(t));
+    if (firstAllowed < 0) {
+      showToast('列表中全部歌曲均已被屏蔽，可在设置中恢复', 'info');
+      return;
+    }
+    safeIdx = firstAllowed;
+  }
   if (player.room && !player.room.allowed()) {
     showToast('当前房间不允许听众控制播放', 'error');
     return;
@@ -1201,6 +1336,431 @@ export async function playTrackList(tracks: Track[], startIndex = 0): Promise<vo
     await player.playTracks(tracks, safeIdx);
   } catch (err) {
     showToast(`播放失败：${toChineseError(err)}`, 'error');
+  }
+}
+
+export async function playShuffledTracks(tracks: Track[]): Promise<void> {
+  if (!tracks.length) {
+    showToast('当前列表没有可播放的曲目', 'error');
+    return;
+  }
+  if (player.room && !player.room.allowed()) {
+    showToast('当前房间不允许听众控制播放', 'error');
+    return;
+  }
+  try {
+    const started = await player.playShuffled(tracks);
+    if (!started) {
+      showToast('列表中没有可随机播放的曲目（可能均已屏蔽）', 'info');
+      return;
+    }
+    showToast(`已开始随机播放（共 ${player.state.queue.length} 首）`, 'info', 2000);
+  } catch (err) {
+    showToast(`随机播放失败：${toChineseError(err)}`, 'error');
+  }
+}
+
+export function playNextTrack(track: Track): void {
+  const status = player.insertNext(track);
+  if (status === 'forbidden') {
+    showToast('当前房间不允许听众修改队列', 'error');
+    return;
+  }
+  if (status === 'already-current') {
+    showToast(`「${track.title}」正在播放中`, 'info', 1800);
+    return;
+  }
+  if (status === 'start') {
+    showToast(`开始播放「${track.title}」`, 'success', 2000);
+    return;
+  }
+  showToast(`已将「${track.title}」设为下一首播放`, 'success', 2200);
+}
+
+export function moveQueueTrack(fromIndex: number, toIndex: number): boolean {
+  if (player.room && !player.room.allowed()) {
+    showToast('当前房间不允许听众修改队列', 'error');
+    return false;
+  }
+  return player.moveQueueItem(fromIndex, toIndex);
+}
+
+/* ==================== 睡眠定时与倍速 ==================== */
+
+function stopSleepTimerTicker(): void {
+  if (sleepTimerInterval !== null) {
+    clearInterval(sleepTimerInterval);
+    sleepTimerInterval = null;
+  }
+  player.setVolumeMultiplier(1);
+}
+
+function tickSleepTimer(): void {
+  const timer = appStore.sleepTimer;
+  if (!timer || timer.kind !== 'deadline') {
+    stopSleepTimerTicker();
+    return;
+  }
+  const now = Date.now();
+  appStore.sleepTimerNow = now;
+  if (isSleepTimerExpired(timer, now)) {
+    appStore.sleepTimer = null;
+    stopSleepTimerTicker();
+    player.pause();
+    showToast('睡眠定时已到，已暂停播放', 'info', 4000);
+    return;
+  }
+  player.setVolumeMultiplier(sleepTimerFadeMultiplier(timer, now));
+}
+
+export function setSleepTimer(spec: SleepTimerSpec | null): void {
+  stopSleepTimerTicker();
+  appStore.sleepTimer = spec;
+  appStore.sleepTimerNow = Date.now();
+  if (!spec) {
+    showToast('已取消睡眠定时', 'info', 2000);
+    return;
+  }
+  if (spec.kind === 'deadline') {
+    if (typeof setInterval === 'function') {
+      sleepTimerInterval = setInterval(tickSleepTimer, 1000);
+    }
+    showToast(`睡眠定时已开启：${formatSleepTimerLabel(spec, appStore.sleepTimerNow)}后暂停`, 'success', 2400);
+  } else if (spec.kind === 'tracks') {
+    showToast(
+      spec.remaining <= 1 ? '将在播完当前歌曲后暂停' : `将在播完 ${spec.remaining} 首歌曲后暂停`,
+      'success',
+      2400,
+    );
+  } else {
+    showToast('将在播完当前播放列表后暂停', 'success', 2400);
+  }
+}
+
+export function getSleepTimerLabel(): string {
+  return formatSleepTimerLabel(appStore.sleepTimer, appStore.sleepTimerNow);
+}
+
+export function setPlaybackSpeed(rate: number): void {
+  const applied = player.setPlaybackRate(rate);
+  showToast(`播放倍速已切换为 ${formatPlaybackRate(applied)}`, 'info', 1800);
+}
+
+/* ==================== 手动切音源与快捷切音质 ==================== */
+
+export async function switchCurrentAudioSource(target: ManualSourceTarget): Promise<boolean> {
+  try {
+    const resolved = await player.switchSource(target);
+    const ext = resolved.extension ? ` · ${resolved.extension.toUpperCase()}` : '';
+    showToast(`已切换音源：${resolved.sourceName}${ext}`, 'success', 2400);
+    return true;
+  } catch (err) {
+    showToast(`切换音源失败，已保持原播放：${toChineseError(err)}`, 'error', 4600);
+    return false;
+  }
+}
+
+const QUALITY_LEVEL_TO_PREF: Record<QualityLevel, AudioQualityPref> = {
+  '128k': 'standard',
+  '320k': 'high',
+  flac: 'lossless',
+};
+
+const QUALITY_LEVEL_LABEL: Record<QualityLevel, string> = {
+  '128k': '标准 128K',
+  '320k': '高品 320K',
+  flac: '无损 FLAC',
+};
+
+export async function switchCurrentAudioQuality(level: QualityLevel): Promise<boolean> {
+  try {
+    await player.switchQuality(level);
+    appStore.settings.audioQuality = QUALITY_LEVEL_TO_PREF[level];
+    persistSettings();
+    showToast(`已切换音质：${QUALITY_LEVEL_LABEL[level]}`, 'success', 2200);
+    return true;
+  } catch (err) {
+    showToast(`切换${QUALITY_LEVEL_LABEL[level]}失败，已回退原音质：${toChineseError(err)}`, 'error', 4800);
+    return false;
+  }
+}
+
+/* ==================== 歌词偏移微调 ==================== */
+
+export function setCurrentTrackLyricOffset(track: Track, nextSec: number): number {
+  const clamped = setTrackLyricOffset(track, nextSec);
+  appStore.lyricOffsetVersion += 1;
+  return clamped;
+}
+
+/* ==================== 不喜欢 / 屏蔽管理 ==================== */
+
+export function isTrackBlocked(track: Track | undefined | null): boolean {
+  return isTrackBlockedInState(track, appStore.blocklist);
+}
+
+function persistBlocklist(next: BlocklistState): boolean {
+  if (!persistLocal(() => saveBlocklist(next))) return false;
+  appStore.blocklist = next;
+  return true;
+}
+
+export function dislikeTrack(track: Track): void {
+  const { state: next, added } = addBlockedTrack(appStore.blocklist, track);
+  if (!added) {
+    showToast(`「${track.title}」已在屏蔽列表中`, 'info', 2000);
+    return;
+  }
+  if (!persistBlocklist(next)) return;
+  const blockedKey = trackKey(track);
+  showToast(`已屏蔽歌曲「${track.title}」`, 'info', 4600, {
+    label: '撤销',
+    onClick: () => unblockTrack(blockedKey),
+  });
+  if (appStore.settings.skipBlockedTracks && trackKey(player.state.current) === blockedKey) {
+    void skipCurrentIfBlocked();
+  }
+}
+
+export function blockArtist(artistName: string): void {
+  const clean = artistName.trim();
+  if (!clean) return;
+  const { state: next, added } = addBlockedArtist(appStore.blocklist, clean);
+  if (!added) {
+    showToast(`歌手「${clean}」已在屏蔽列表中`, 'info', 2000);
+    return;
+  }
+  if (!persistBlocklist(next)) return;
+  const entry = next.artists[0];
+  showToast(`已屏蔽歌手「${clean}」，列表与自动切歌将跳过`, 'info', 4600, {
+    label: '撤销',
+    onClick: () => entry && unblockArtist(entry.normalized),
+  });
+  if (appStore.settings.skipBlockedTracks && isTrackBlocked(player.state.current)) {
+    void skipCurrentIfBlocked();
+  }
+}
+
+async function skipCurrentIfBlocked(): Promise<void> {
+  const cur = player.state.current;
+  if (!cur) return;
+  const hasOther = player.state.queue.some((t) => trackKey(t) !== trackKey(cur) && !isTrackBlocked(t));
+  if (hasOther) {
+    await player.next(false);
+  } else {
+    player.pause();
+  }
+}
+
+export function unblockTrack(key: string): void {
+  const next = removeBlockedTrack(appStore.blocklist, key);
+  if (persistBlocklist(next)) {
+    showToast('已从屏蔽列表恢复歌曲', 'success', 2000);
+  }
+}
+
+export function unblockArtist(normalized: string): void {
+  const next = removeBlockedArtist(appStore.blocklist, normalized);
+  if (persistBlocklist(next)) {
+    showToast('已从屏蔽列表恢复歌手', 'success', 2000);
+  }
+}
+
+export function clearAllBlocked(): void {
+  if (persistBlocklist({ tracks: [], artists: [] })) {
+    showToast('已恢复全部已屏蔽歌曲和歌手', 'success', 2200);
+  }
+}
+
+/* ==================== 媒体键与全局快捷键 ==================== */
+
+export function handleShortcutCommand(action: ShortcutAction): void {
+  if (action === 'toggle') {
+    if (!player.state.current) return;
+    void player
+      .toggle()
+      .then(() => broadcastTogetherState(player.state.playing ? 'play' : 'pause'))
+      .catch((err) => showToast(`播放控制失败：${toChineseError(err)}`, 'error'));
+  } else if (action === 'prev') {
+    if (!player.state.queue.length) return;
+    void player
+      .prev()
+      .then(() => broadcastTogetherState('play'))
+      .catch((err) => showToast(`切换上一首失败：${toChineseError(err)}`, 'error'));
+  } else if (action === 'next') {
+    if (!player.state.queue.length) return;
+    void player
+      .next(false)
+      .then(() => broadcastTogetherState('play'))
+      .catch((err) => showToast(`切换下一首失败：${toChineseError(err)}`, 'error'));
+  }
+}
+
+function updateMediaSessionState(): void {
+  syncBrowserMediaSession(
+    appStore.settings.mediaKeysEnabled,
+    player.state.current,
+    {
+      playing: player.state.playing,
+      positionSec: player.state.positionSec,
+      durationSec: player.state.durationSec,
+      playbackRate: player.state.playbackRate,
+    },
+    {
+      onPlay: () => {
+        void player.play().catch(() => {});
+      },
+      onPause: () => {
+        player.pause();
+      },
+      onPrev: () => handleShortcutCommand('prev'),
+      onNext: () => handleShortcutCommand('next'),
+      onSeekTo: (timeSec) => {
+        player.seek(timeSec);
+        broadcastTogetherState('seek');
+      },
+    },
+  );
+}
+
+export async function syncShortcutSettings(): Promise<void> {
+  updateMediaSessionState();
+  try {
+    const res = await syncNativeGlobalShortcuts(
+      appStore.settings.globalShortcutsEnabled,
+      appStore.settings.mediaKeysEnabled,
+    );
+    appStore.shortcutStatus = {
+      registered: res.registered,
+      warnings: res.warnings,
+      error: '',
+    };
+  } catch (err) {
+    const msg = toChineseError(err, '注册全局快捷键失败');
+    appStore.shortcutStatus = {
+      registered: [],
+      warnings: [],
+      error: msg,
+    };
+  }
+}
+
+/* ==================== 本地音乐导入 ==================== */
+
+function commitLocalLibrary(next: LocalLibraryItem[]): boolean {
+  if (!persistLocal(() => saveLocalLibrary(next))) return false;
+  appStore.localMusic = next;
+  return true;
+}
+
+function toastLocalImportReport(report: LocalImportReport): void {
+  const parts = [`已导入 ${report.imported} 首`];
+  if (report.duplicates > 0) parts.push(`跳过重复 ${report.duplicates} 首`);
+  if (report.failed > 0) parts.push(`失败 ${report.failed} 首`);
+  const summary = parts.join('，');
+  if (report.failed > 0 && report.imported === 0) {
+    showToast(`${summary}${report.errors[0] ? `（${report.errors[0]}）` : ''}`, 'error', 4800);
+  } else {
+    showToast(summary, report.imported > 0 ? 'success' : 'info', 3400);
+  }
+}
+
+export async function importLocalMusicFiles(): Promise<LocalImportReport | null> {
+  if (appStore.localMusicImporting) return null;
+  appStore.localMusicImporting = true;
+  try {
+    const paths = await pickLocalAudioFilesNative();
+    if (!paths.length) return null;
+    const { added, report } = await scanLocalPathsNative(paths, appStore.localMusic);
+    if (added.length) {
+      commitLocalLibrary([...added, ...appStore.localMusic]);
+    }
+    toastLocalImportReport(report);
+    return report;
+  } catch (err) {
+    showToast(`导入本地文件失败：${toChineseError(err)}`, 'error', 4800);
+    return null;
+  } finally {
+    appStore.localMusicImporting = false;
+  }
+}
+
+export async function importLocalMusicFolder(): Promise<LocalImportReport | null> {
+  if (appStore.localMusicImporting) return null;
+  appStore.localMusicImporting = true;
+  try {
+    const folder = await pickLocalMusicFolderNative();
+    if (!folder) return null;
+    const { added, report } = await scanLocalPathsNative([folder], appStore.localMusic);
+    if (added.length) {
+      commitLocalLibrary([...added, ...appStore.localMusic]);
+    }
+    toastLocalImportReport(report);
+    return report;
+  } catch (err) {
+    showToast(`扫描本地文件夹失败：${toChineseError(err)}`, 'error', 4800);
+    return null;
+  } finally {
+    appStore.localMusicImporting = false;
+  }
+}
+
+export async function importLocalMusicPath(rawPath: string): Promise<LocalImportReport | null> {
+  const path = rawPath.trim();
+  if (!path || appStore.localMusicImporting) return null;
+  appStore.localMusicImporting = true;
+  try {
+    const { added, report } = await scanLocalPathsNative([path], appStore.localMusic);
+    if (added.length) {
+      commitLocalLibrary([...added, ...appStore.localMusic]);
+    }
+    toastLocalImportReport(report);
+    return report;
+  } catch (err) {
+    showToast(`扫描路径失败：${toChineseError(err)}`, 'error', 4800);
+    return null;
+  } finally {
+    appStore.localMusicImporting = false;
+  }
+}
+
+export async function importLocalMusicBrowserFiles(files: Iterable<File>): Promise<LocalImportReport | null> {
+  if (appStore.localMusicImporting) return null;
+  appStore.localMusicImporting = true;
+  try {
+    const { added, report } = await importBrowserAudioFiles(files, appStore.localMusic);
+    if (added.length) {
+      commitLocalLibrary([...added, ...appStore.localMusic]);
+    }
+    toastLocalImportReport(report);
+    return report;
+  } catch (err) {
+    showToast(`导入本地音频失败：${toChineseError(err)}`, 'error', 4800);
+    return null;
+  } finally {
+    appStore.localMusicImporting = false;
+  }
+}
+
+export function removeLocalMusicItem(id: string): void {
+  const target = appStore.localMusic.find((item) => item.id === id);
+  if (!target) return;
+  if (target.track.raw?.localObjectUrl && typeof URL !== 'undefined') {
+    try { URL.revokeObjectURL(target.track.raw.localObjectUrl); } catch {}
+  }
+  if (commitLocalLibrary(appStore.localMusic.filter((item) => item.id !== id))) {
+    showToast(`已从本地音乐库移除「${target.track.title}」（保留磁盘原文件）`, 'info', 2600);
+  }
+}
+
+export function clearLocalMusicLibrary(): void {
+  for (const item of appStore.localMusic) {
+    if (item.track.raw?.localObjectUrl && typeof URL !== 'undefined') {
+      try { URL.revokeObjectURL(item.track.raw.localObjectUrl); } catch {}
+    }
+  }
+  if (commitLocalLibrary([])) {
+    showToast('已清空本地音乐库列表（保留磁盘原文件）', 'info', 2600);
   }
 }
 
@@ -1752,6 +2312,101 @@ function handleTogetherEvent(event: any): void {
   }
 }
 
+/* ==================== 应用内自动更新 ==================== */
+
+export async function runStartupUpdateCheck(): Promise<PcUpdate | null> {
+  const found = await checkStartupUpdate();
+  if (!found) return null;
+  appStore.update.available = found;
+  appStore.update.status = 'idle';
+  appStore.update.progress = null;
+  appStore.update.error = '';
+  appStore.update.modalOpen = true;
+  return found;
+}
+
+export function openUpdateModal(update: PcUpdate): void {
+  appStore.update.available = update;
+  if (appStore.update.status !== 'downloading' && appStore.update.status !== 'verifying' && appStore.update.status !== 'launching') {
+    appStore.update.status = 'idle';
+    appStore.update.progress = null;
+    appStore.update.error = '';
+  }
+  appStore.update.modalOpen = true;
+}
+
+export function closeUpdateModal(): void {
+  if (
+    appStore.update.status === 'downloading' ||
+    appStore.update.status === 'verifying' ||
+    appStore.update.status === 'launching'
+  ) {
+    return;
+  }
+  appStore.update.modalOpen = false;
+}
+
+export function ignoreCurrentUpdate(): void {
+  const ver = appStore.update.available?.version;
+  if (!ver) return;
+  setIgnoredUpdateVersion(ver);
+  appStore.update.ignoredVersion = ver;
+  appStore.update.modalOpen = false;
+  showToast(`已忽略版本 v${ver}，后续启动不再提醒`, 'info');
+}
+
+export function clearIgnoredUpdateVersion(): void {
+  setIgnoredUpdateVersion(null);
+  appStore.update.ignoredVersion = null;
+  showToast('已恢复版本更新提醒', 'info');
+}
+
+export async function beginInAppUpdate(): Promise<void> {
+  const target = appStore.update.available;
+  if (!target) return;
+  if (
+    appStore.update.status === 'downloading' ||
+    appStore.update.status === 'verifying' ||
+    appStore.update.status === 'launching'
+  ) {
+    return;
+  }
+  appStore.update.status = 'downloading';
+  appStore.update.error = '';
+  appStore.update.progress = {
+    phase: 'downloading',
+    downloadedBytes: 0,
+    totalBytes: null,
+    percent: null,
+  };
+  try {
+    await startInAppUpdate(target, (p) => {
+      appStore.update.progress = p;
+      appStore.update.status = p.phase;
+    });
+    appStore.update.status = 'launching';
+  } catch (err) {
+    const msg = toChineseError(err, '应用内更新失败');
+    if (/已取消|cancel/i.test(msg)) {
+      appStore.update.status = 'idle';
+      appStore.update.progress = null;
+      appStore.update.error = '';
+      showToast('已取消更新下载', 'info');
+    } else {
+      appStore.update.status = 'error';
+      appStore.update.error = msg;
+    }
+  }
+}
+
+export async function abortInAppUpdate(): Promise<void> {
+  try {
+    await cancelInAppUpdate();
+  } catch (err) {
+    showToast(`取消更新失败：${toChineseError(err)}`, 'error');
+  }
+}
+
 /* ==================== 全局初始化与播放器监听 ==================== */
 
 export function initAppStore(): void {
@@ -1768,6 +2423,7 @@ export function initAppStore(): void {
   if (appStore.accounts.netease?.cookie) {
     void syncNeteaseRemoteLikedIds();
   }
+  void runStartupUpdateCheck();
 
   if (appStore.downloads.some((d) => d.status === 'downloading')) {
     for (const d of appStore.downloads) {
@@ -1791,6 +2447,17 @@ export function initAppStore(): void {
   }
 
   player.setQuality(quality());
+  player.isBlocked = (track) => appStore.settings.skipBlockedTracks && isTrackBlocked(track);
+  player.onBeforeNaturalAdvance = (hasPlayableAfter) => {
+    const decision = advanceSleepTimerOnNaturalEnd(appStore.sleepTimer, hasPlayableAfter);
+    appStore.sleepTimer = decision.nextTimer;
+    if (decision.shouldPause) {
+      stopSleepTimerTicker();
+      if (decision.reason) showToast(decision.reason, 'info', 4000);
+      return true;
+    }
+    return false;
+  };
   player.onStorageError = err => showToast(`保存播放记录失败：${toChineseError(err)}`, 'error');
   player.resume = {
     read(track) {
@@ -1837,6 +2504,22 @@ export function initAppStore(): void {
   };
 
   watch(() => player.state.current, () => void refreshCoverAccentForCurrentTrack(), { immediate: true });
+  watch(
+    () => [
+      player.state.current,
+      player.state.playing,
+      player.state.durationSec,
+      player.state.playbackRate,
+      Math.floor(player.state.positionSec),
+      appStore.settings.mediaKeysEnabled,
+    ],
+    () => updateMediaSessionState(),
+    { immediate: true },
+  );
+  void syncShortcutSettings();
+  if (appStore.localMusic.length) {
+    void registerLocalMusicPathsNative(appStore.localMusic.map((item) => item.path)).catch(() => {});
+  }
   // QueueDrawer splices in place and adjusts the index synchronously. Observe
   // after both mutations, ignoring whole queue replacements by start/applyRoom.
   watch(() => ({ queue: player.state.queue, tracks: player.state.queue.slice(), index: player.state.index }),

@@ -4,7 +4,10 @@ mod network;
 mod desktop;
 mod downloads;
 mod discovery;
+mod local_music;
 mod netease;
+mod shortcuts;
+mod updater;
 
 use axum::{body::Body, extract::{Path, State}, http::{header, HeaderMap, StatusCode},
            response::Response, routing::get, Router};
@@ -19,6 +22,7 @@ use uuid::Uuid;
 enum Source {
     Remote(Url, Fields),
     Local(PathBuf),
+    Imported(PathBuf),
     Lan(Url, String),
 }
 type Streams = Arc<Mutex<HashMap<String, Source>>>;
@@ -33,6 +37,7 @@ async fn stream(State(streams): State<Streams>, Path(id): Path<String>, method: 
     let source = streams.lock().await.get(&id).cloned().ok_or(StatusCode::NOT_FOUND)?;
     let (url, mut headers, lan) = match source {
         Source::Local(path) => return downloads::serve(path, method, incoming).await,
+        Source::Imported(path) => return local_music::serve(path, method, incoming).await,
         Source::Remote(url, headers) => (url, headers, false),
         Source::Lan(url, token) => (url, Fields::from([("Authorization".into(), format!("Bearer {token}"))]), true),
     };
@@ -73,6 +78,19 @@ async fn open_download(app: tauri::AppHandle, relay: tauri::State<'_, Relay>, pa
     let dir = downloads::directory(&app)?;
     let path = downloads::checked(&dir, std::path::Path::new(&path))?;
     register(&relay, Source::Local(path)).await
+}
+
+#[tauri::command]
+async fn open_local_audio(
+    allowlist: tauri::State<'_, local_music::LocalAudioAllowlist>,
+    relay: tauri::State<'_, Relay>,
+    path: String,
+) -> Result<String, String> {
+    let canonical = local_music::validated_audio_path(std::path::Path::new(&path))?;
+    if !allowlist.lock().await.contains(&canonical) {
+        return Err("本地音频未在已导入列表中，请先导入后播放".into());
+    }
+    register(&relay, Source::Imported(canonical)).await
 }
 
 #[tauri::command]
@@ -126,16 +144,22 @@ fn main() {
     let builder = tauri::Builder::default();
 
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
-        desktop::show_main(app);
-    }));
+    let builder = builder
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            desktop::show_main(app);
+        }))
+        .plugin(shortcuts::plugin());
 
     builder
         .setup(desktop::setup)
         .manage(Relay {streams: Streams::default(),port: OnceCell::new()})
         .manage(downloads::Transfers::default())
-        .invoke_handler(tauri::generate_handler![desktop::close_main, desktop::open_update, network::http_request,downloads::download_file,
+        .manage(local_music::LocalAudioAllowlist::default())
+        .manage(updater::UpdaterState::default())
+        .invoke_handler(tauri::generate_handler![desktop::close_main, shortcuts::set_global_shortcuts, updater::download_and_install_update, updater::cancel_update_download, network::http_request,downloads::download_file,
             downloads::cancel_download, downloads::open_download_directory, open_download,
+            local_music::pick_local_audio_files, local_music::pick_local_music_folder,
+            local_music::scan_local_music, local_music::register_local_music_paths, open_local_audio,
             discovery::discover_lan, netease::netease_device, open_lan_stream, open_stream, release_stream])
         .run(tauri::generate_context!())
         .expect("Echo 启动失败");

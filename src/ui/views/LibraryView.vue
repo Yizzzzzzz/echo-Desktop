@@ -50,6 +50,7 @@ import { confirmDialog } from '../state/dialog';
 import {
   formatDurationChinese,
   formatTime,
+  getPlatformBadgeStyle,
   getPlatformColor,
   getPlatformLabel,
   getQrLoginPlatforms,
@@ -709,7 +710,7 @@ onMounted(() => {
               <div class="media-row-title ellipsis">{{ fav.title }}</div>
               <div class="media-row-sub">
                 <span v-if="isPlatformLikedPlaylist(fav)" class="badge badge-danger">{{ getPlatformLabel(fav.platform) }}喜欢</span>
-                <span v-else>{{ getPlatformLabel(fav.platform) }}</span>
+                <span v-else class="badge badge-platform" :style="getPlatformBadgeStyle(fav.platform)">{{ getPlatformLabel(fav.platform) }}</span>
                 <template v-if="fav.trackCount != null"> · {{ fav.trackCount }} 首歌曲</template>
               </div>
             </div>
@@ -790,7 +791,7 @@ onMounted(() => {
             </div>
             <div class="track-col-album ellipsis muted">{{ track.album || '—' }}</div>
             <div class="track-col-platform">
-              <span class="badge">{{ getPlatformLabel(track.platform) }}</span>
+              <span class="badge badge-platform" :style="getPlatformBadgeStyle(track.platform)">{{ getPlatformLabel(track.platform) }}</span>
             </div>
             <div class="muted tabular">{{ formatTime(track.durationSec) }}</div>
             <div class="track-actions">
@@ -806,8 +807,8 @@ onMounted(() => {
               <button
                 type="button"
                 class="btn-icon"
-                :class="{ active: isTrackLiked(track) }"
-                title="喜欢"
+                :class="{ 'is-liked': isTrackLiked(track) }"
+                :title="isTrackLiked(track) ? '取消喜欢' : '加入我喜欢'"
                 @click="toggleLikeTrack(track)"
               >
                 <Icons :name="isTrackLiked(track) ? 'heart-filled' : 'heart'" :size="15" />
@@ -941,7 +942,7 @@ onMounted(() => {
                   <div class="track-artist ellipsis">{{ track.artist || '未知歌手' }}</div>
                 </div>
                 <div class="track-col-album ellipsis muted">{{ track.album || '—' }}</div>
-                <div class="track-col-platform"><span class="badge">云盘</span></div>
+                <div class="track-col-platform"><span class="badge badge-platform" :style="getPlatformBadgeStyle('netease')">云盘</span></div>
                 <div class="muted tabular">{{ formatTime(track.durationSec) }}</div>
                 <div class="track-actions">
                   <button type="button" class="btn-icon" title="加入队列" @click="enqueueTrack(track)">
@@ -1043,7 +1044,7 @@ onMounted(() => {
                   <div class="track-artist ellipsis">{{ track.artist || 'B站UP主' }}</div>
                 </div>
                 <div class="track-col-album ellipsis muted">—</div>
-                <div class="track-col-platform"><span class="badge">哔哩哔哩</span></div>
+                <div class="track-col-platform"><span class="badge badge-platform" :style="getPlatformBadgeStyle('bilibili')">哔哩哔哩</span></div>
                 <div class="muted tabular">{{ formatTime(track.durationSec) }}</div>
                 <div class="track-actions">
                   <button
@@ -1102,7 +1103,7 @@ onMounted(() => {
                   <div class="track-artist ellipsis">{{ track.artist || '喜马拉雅主播' }}</div>
                 </div>
                 <div class="track-col-album ellipsis muted">{{ track.album || '—' }}</div>
-                <div class="track-col-platform"><span class="badge">喜马拉雅</span></div>
+                <div class="track-col-platform"><span class="badge badge-platform" :style="getPlatformBadgeStyle('ximalaya')">喜马拉雅</span></div>
                 <div class="muted tabular">{{ formatTime(track.durationSec) }}</div>
                 <div class="track-actions">
                   <button type="button" class="btn-icon" title="加入队列" @click="enqueueTrack(track)">

@@ -4,10 +4,114 @@ import { bili, biliHeaders, biliPart, qq, searchTracks } from './search'
 import { ranked } from './race'
 import { transcript } from './ximalaya'
 import { ytLyrics } from './youtube'
-import { cookie } from './store'
+import { cookie, loadJSON, saveJSON, trackIdentity } from './store'
+
+export type LyricDisplayMode = 'original' | 'bilingual' | 'translation' | 'romanization'
+
+export const LYRIC_OFFSET_MIN = -60
+export const LYRIC_OFFSET_MAX = 60
+const LYRIC_OFFSETS_KEY = 'lyrics.offsets.v1'
+
+export function clampLyricOffset(sec: number): number {
+  if (!Number.isFinite(sec)) return 0
+  const clamped = Math.max(LYRIC_OFFSET_MIN, Math.min(LYRIC_OFFSET_MAX, sec))
+  return Math.round(clamped * 10) / 10
+}
+
+export function formatLyricOffset(sec: number): string {
+  const n = clampLyricOffset(sec)
+  if (n === 0) return '0.0s'
+  return `${n > 0 ? '+' : ''}${n.toFixed(1)}s`
+}
+
+export function getTrackLyricOffset(track: Track | undefined | null): number {
+  if (!track) return 0
+  const map = loadJSON<Record<string, number>>(LYRIC_OFFSETS_KEY, {})
+  const val = map[trackIdentity(track)]
+  return typeof val === 'number' ? clampLyricOffset(val) : 0
+}
+
+export function setTrackLyricOffset(track: Track, offsetSec: number): number {
+  const clamped = clampLyricOffset(offsetSec)
+  const map = { ...loadJSON<Record<string, number>>(LYRIC_OFFSETS_KEY, {}) }
+  const key = trackIdentity(track)
+  if (clamped === 0) delete map[key]
+  else map[key] = clamped
+  saveJSON(LYRIC_OFFSETS_KEY, map)
+  return clamped
+}
+
+export function availableLyricModes(lines: readonly LyricLine[]): LyricDisplayMode[] {
+  const modes: LyricDisplayMode[] = ['original']
+  const hasTranslation = lines.some((l) => Boolean(l.translation?.trim()))
+  const hasRomanization = lines.some((l) => Boolean(l.romanization?.trim()))
+  if (hasTranslation) {
+    modes.push('bilingual', 'translation')
+  }
+  if (hasRomanization) {
+    modes.push('romanization')
+  }
+  return modes
+}
+
+export function resolveEffectiveLyricMode(
+  preferred: LyricDisplayMode,
+  lines: readonly LyricLine[],
+): LyricDisplayMode {
+  const available = availableLyricModes(lines)
+  if (available.includes(preferred)) return preferred
+  if (preferred === 'bilingual' && available.includes('romanization')) return 'original'
+  return 'original'
+}
+
+export function mergeLyricTracks(
+  base: LyricLine[],
+  transItems: { timeSec: number; text: string }[] = [],
+  romaItems: { timeSec: number; text: string }[] = [],
+): LyricLine[] {
+  if (!base.length || (!transItems.length && !romaItems.length)) return base
+  const match = (items: { timeSec: number; text: string }[], timeSec: number): string | undefined => {
+    if (!items.length) return undefined
+    let bestText: string | undefined
+    let bestDelta = 0.55
+    for (const item of items) {
+      if (!item.text?.trim()) continue
+      const delta = Math.abs(item.timeSec - timeSec)
+      if (delta <= bestDelta) {
+        bestDelta = delta
+        bestText = item.text.trim()
+      }
+    }
+    return bestText
+  }
+  return base.map((line) => ({
+    ...line,
+    translation: line.translation || match(transItems, line.timeSec),
+    romanization: line.romanization || match(romaItems, line.timeSec),
+  }))
+}
+
+export function parseDualLRC(raw: string): LyricLine[] {
+  const parsed = parseLyrics(raw)
+  const grouped: LyricLine[] = []
+  for (const line of parsed) {
+    const last = grouped[grouped.length - 1]
+    if (last && Math.abs(last.timeSec - line.timeSec) < 0.12 && !last.words?.length && !line.words?.length) {
+      if (!last.translation) {
+        grouped[grouped.length - 1] = { ...last, translation: line.text }
+      } else if (!last.romanization) {
+        grouped[grouped.length - 1] = { ...last, romanization: line.text }
+      }
+    } else {
+      grouped.push(line)
+    }
+  }
+  return grouped
+}
 
 function decode(s: string) {
   if (!s) return ''
+  if (s.includes('[') || s.includes('<')) return s
   try { return new TextDecoder().decode(bytes(s)) } catch { return s }
 }
 export function parseLyrics(raw: string): LyricLine[] {
@@ -61,13 +165,27 @@ async function match(t: Track, platform: 'qq' | 'netease') {
 async function fetchQQ(t: Track) {
   const song = await match(t, 'qq')
   if (!song) return []
+  let primary: Row | null = null
+  let fallback: Row | null = null
+  let base: LyricLine[] = []
   for (const qrc of [1, 0]) {
     const r = await qq('music.musichallSong.PlayLyricInfo', 'GetPlayLyricInfo',
       { songMID: song.platformId, trans: 1, roma: 1, qrc, crypt: 0 }).catch(() => null)
-    const lines = parseLyrics(decode(r?.lyric))
-    if (lines.length) return lines
+    if (qrc === 1) primary = r
+    else fallback = r
+    const lines = parseLyrics(decode(r?.lyric || ''))
+    if (lines.length) {
+      base = lines
+      break
+    }
   }
-  return []
+  if (!base.length) return []
+  const aux = (key: 'trans' | 'roma') => {
+    const first = parseLyrics(decode(primary?.[key] || ''))
+    if (first.length) return first
+    return parseLyrics(decode(fallback?.[key] || ''))
+  }
+  return mergeLyricTracks(base, aux('trans'), aux('roma'))
 }
 async function fetchWY(t: Track) {
   const song = await match(t, 'netease')
@@ -76,8 +194,12 @@ async function fetchWY(t: Track) {
     const r = await json('https://music.163.com/api/song/lyric' + version + '?id=' + enc(song.platformId) + '&lv=-1&tv=-1&rv=-1&yv=-1&ytv=-1&yrv=-1',
       { headers: { Referer: 'https://music.163.com/' }, timeout: 5000 }).catch(() => null)
     const words = parseLyrics(r?.yrc?.lyric || '')
-    const lines = words.length ? words : parseLyrics(r?.lrc?.lyric || '')
-    if (lines.length) return lines
+    const base = words.length ? words : parseLyrics(r?.lrc?.lyric || '')
+    if (base.length) {
+      const trans = parseLyrics(r?.ytlrc?.lyric || r?.tlyric?.lyric || '')
+      const roma = parseLyrics(r?.yromalrc?.lyric || r?.romalrc?.lyric || '')
+      return mergeLyricTracks(base, trans, roma)
+    }
   }
   return []
 }
@@ -156,14 +278,28 @@ async function amll(t: Track) {
     let end = 0
     const lines = Array.from(doc.getElementsByTagNameNS('*', 'p')).flatMap(p => {
       end = Math.max(end, stamp(p.getAttribute('end')))
-      const words = Array.from(p.getElementsByTagNameNS('*', 'span')).flatMap(s => {
+      let translation: string | undefined
+      let romanization: string | undefined
+      const spans = Array.from(p.getElementsByTagNameNS('*', 'span'))
+      for (const s of spans) {
+        const role = s.getAttribute('ttm:role') || ''
+        if (role === 'x-translation' && s.textContent?.trim()) translation = s.textContent.trim()
+        else if (role === 'x-roman' && s.textContent?.trim()) romanization = s.textContent.trim()
+      }
+      const words = spans.flatMap(s => {
         if (!s.hasAttribute('begin') || !s.textContent || s.children.length) return []
         for (let a: Element | null = s; a && a !== p; a = a.parentElement) {
           if (/x-bg|x-translation|x-roman/.test(a.getAttribute('ttm:role') || '')) return []
         }
         return [{ timeSec: stamp(s.getAttribute('begin')), text: s.textContent }]
       })
-      return words.length ? [{ timeSec: stamp(p.getAttribute('begin')) || words[0].timeSec, text: words.map(w => w.text).join(''), words }] : []
+      return words.length ? [{
+        timeSec: stamp(p.getAttribute('begin')) || words[0].timeSec,
+        text: words.map(w => w.text).join(''),
+        words,
+        ...(translation ? { translation } : {}),
+        ...(romanization ? { romanization } : {}),
+      }] : []
     })
     const n = t.durationSec
     if (n && (!end || n - end > Math.max(30, n * .5) || end - n > Math.min(30, Math.max(12, n * .1)))) continue
@@ -183,7 +319,18 @@ async function subtitles(t: Track) {
   return (r.body || []).map((x: Row) => ({ timeSec: Number(x.from), text: clean(x.content) }))
 }
 const plain = (s: string, step = 0) => s.split(/[\r\n]+/).map(v => v.trim()).filter(Boolean).map((text, i) => ({ text, timeSec: i * step }))
+function fillMissingTracks(base: LyricLine[], donor: LyricLine[]): LyricLine[] {
+  if (!base.length || !donor.length) return base
+  const trans = donor.flatMap(l => l.translation ? [{ timeSec: l.timeSec, text: l.translation }] : [])
+  const roma = donor.flatMap(l => l.romanization ? [{ timeSec: l.timeSec, text: l.romanization }] : [])
+  return mergeLyricTracks(base, trans, roma)
+}
+
 export async function fetchLyrics(t: Track): Promise<LyricLine[]> {
+  if (t.platform === 'local' && t.raw?.localLyrics?.trim()) {
+    const dual = parseDualLRC(t.raw.localLyrics)
+    return dual.length ? dual : plain(t.raw.localLyrics, 3)
+  }
   if (t.platform === 'ximalaya') return plain(await transcript(t).catch(() => ''))
   if (t.platform === 'youtube') return plain(await ytLyrics(t.platformId).catch(() => ''))
   if (t.platform === 'bilibili') {
@@ -193,16 +340,27 @@ export async function fetchLyrics(t: Track): Promise<LyricLine[]> {
   const jobs = [fetchQQ, amll, t.platform === 'kugou' ? fetchKG : fetchWY, t.platform === 'kugou' ? fetchWY : fetchKG]
   const primary = jobs.slice(0, 2).map(fn => fn(t).catch(() => []))
   let fallback: LyricLine[] = []
+  let winner: LyricLine[] | undefined
   for (const [i, job] of jobs.entries()) {
     const lines = await (primary[i] ?? job(t).catch(() => []))
-    if (hasWords(lines)) return lines
+    if (hasWords(lines)) {
+      winner = fillMissingTracks(lines, fallback)
+      if (winner.some(l => l.translation)) return winner
+      // If primary[1] is already running, let it supply missing translation/romanization
+      if (i === 0 && primary.length > 1) {
+        const peer = await primary[1]
+        winner = fillMissingTracks(winner, peer)
+      }
+      return winner
+    }
     if (!fallback.length) fallback = lines
+    else fallback = fillMissingTracks(fallback, lines)
   }
   if (fallback.length) return fallback
   const params: Row = { track_name: t.title, artist_name: t.artist }
   if (t.album) params.album_name = t.album
   if (t.durationSec) params.duration = Math.round(t.durationSec)
   const r = await json('https://lrclib.net/api/get?' + query(params), { timeout: 8000, headers: { 'User-Agent': 'Echo-PC/1.0' } }).catch(() => null)
-  const synced = parseLyrics(r?.syncedLyrics || '')
+  const synced = parseDualLRC(r?.syncedLyrics || '')
   return synced.length ? synced : plain(r?.plainLyrics || '', 3)
 }

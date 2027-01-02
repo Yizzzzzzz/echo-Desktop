@@ -3,8 +3,8 @@
  * 左侧可收起导航栏：
  * 1. 无单独搜索页、无自定义音源入口（自定义音源只在设置里）
  * 2. 展开态：品牌标识 / 主导航（首页、探索、我的音乐）/ 独立分组（我喜欢、本地和下载 + 固定歌单）/ 可折叠歌单区（平文字「自建歌单 | 收藏歌单」切换 + 右侧 + 行内真新建）
- * 3. 收起态：顶部 logo、首页、探索、我的音乐、分隔线、我喜欢、本地和下载、+（真新建歌单）；底部头像 → 一起听 → 听歌统计 → 设置 → 展开
- * 4. 底部固定顺序不重排：一起听 (0) → 听歌统计 (1) → 设置 (2) → 收起/展开 (3)，展开横排左到右、收起竖排上到下连续平滑移动
+ * 3. 收起态：顶部 logo、首页、探索、我的音乐、分隔线、我喜欢、本地和下载、+（真新建歌单）；底部头像 → 一起听 → 听歌统计 → 设置 → 展开（最下面）
+ * 4. 底部 4 按钮位置：展开态横排左到右为 收起 (0) → 一起听 (1) → 听歌统计 (2) → 设置 (3)；收起态竖排上到下为 一起听 (0) → 听歌统计 (1) → 设置 (2) → 展开 (3)，纯合成层连续移动不跳变
  * 5. 账号卡位于底部按钮上方，真实头像/用户名（无登录态用占位），点击打开各平台扫码登录弹窗
  */
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
@@ -648,7 +648,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <!-- 底部固定结构：账号卡（上方） + 固定 4 按钮条（一起听 → 听歌统计 → 设置 → 收起/展开） -->
+    <!-- 底部固定结构：账号卡（上方） + 4 按钮条（展开：收起→一起听→听歌统计→设置；收起：一起听→听歌统计→设置→展开） -->
     <div class="rail-bottom">
       <div class="account-card-row">
         <button
@@ -703,20 +703,39 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <!-- 底部 4 按钮固定顺序（展开横排左到右、收起竖排上到下，DOM 顺序不变、纯合成层平滑移动） -->
+      <!-- 底部 4 按钮：展开态横排最左为收起（后接 一起听→听歌统计→设置），收起态竖排最下为展开，纯合成层连续移动不跳变 -->
       <nav class="rail-utility-bar" aria-label="快捷功能入口">
         <span
           class="rail-utility-indicator"
           :class="{ 'is-visible': activeUtilityIndex >= 0 }"
-          :style="{ '--active-idx': Math.max(0, activeUtilityIndex) }"
+          :style="{
+            '--active-exp-idx': Math.max(0, activeUtilityIndex) + 1,
+            '--active-col-idx': Math.max(0, activeUtilityIndex),
+          }"
           aria-hidden="true"
         />
 
-        <!-- 0: 一起听 -->
+        <!-- 收起 / 展开：展开态最左 (0)，收起态最下 (3) -->
         <button
           type="button"
           class="rail-utility-btn"
-          style="--u-idx: 0"
+          style="--u-exp-idx: 0; --u-col-idx: 3"
+          aria-controls="leftRail"
+          :aria-expanded="!collapsed"
+          :title="collapsed ? '展开侧栏' : '收起侧栏'"
+          :aria-label="collapsed ? '展开侧栏' : '收起侧栏'"
+          @click="toggleSidebar"
+        >
+          <span class="utility-btn-glyph">
+            <Icons name="sidebar" :size="16" />
+          </span>
+        </button>
+
+        <!-- 一起听：展开态 (1)，收起态 (0) -->
+        <button
+          type="button"
+          class="rail-utility-btn"
+          style="--u-exp-idx: 1; --u-col-idx: 0"
           :aria-current="route.name === 'together' ? 'page' : undefined"
           :title="isAnyTogetherConnected() ? getActiveTogetherSummary() : '一起听'"
           aria-label="一起听"
@@ -728,11 +747,11 @@ onBeforeUnmount(() => {
           <span v-if="isAnyTogetherConnected()" class="utility-live-dot" aria-hidden="true" />
         </button>
 
-        <!-- 1: 听歌统计 -->
+        <!-- 听歌统计：展开态 (2)，收起态 (1) -->
         <button
           type="button"
           class="rail-utility-btn"
-          style="--u-idx: 1"
+          style="--u-exp-idx: 2; --u-col-idx: 1"
           :aria-current="route.name === 'stats' ? 'page' : undefined"
           title="听歌统计"
           aria-label="听歌统计"
@@ -743,11 +762,11 @@ onBeforeUnmount(() => {
           </span>
         </button>
 
-        <!-- 2: 设置 -->
+        <!-- 设置：展开态 (3)，收起态 (2) -->
         <button
           type="button"
           class="rail-utility-btn"
-          style="--u-idx: 2"
+          style="--u-exp-idx: 3; --u-col-idx: 2"
           :aria-current="route.name === 'settings' ? 'page' : undefined"
           title="设置"
           aria-label="设置"
@@ -755,22 +774,6 @@ onBeforeUnmount(() => {
         >
           <span class="utility-btn-glyph">
             <Icons name="settings" :size="16" />
-          </span>
-        </button>
-
-        <!-- 3: 收起 / 展开 -->
-        <button
-          type="button"
-          class="rail-utility-btn"
-          style="--u-idx: 3"
-          aria-controls="leftRail"
-          :aria-expanded="!collapsed"
-          :title="collapsed ? '展开侧栏' : '收起侧栏'"
-          :aria-label="collapsed ? '展开侧栏' : '收起侧栏'"
-          @click="toggleSidebar"
-        >
-          <span class="utility-btn-glyph">
-            <Icons name="sidebar" :size="16" />
           </span>
         </button>
       </nav>
@@ -791,6 +794,11 @@ onBeforeUnmount(() => {
   --u-btn-h: 34px;
   --u-slot-w: calc((var(--rail-inner-expanded) - 8px) / 4);
   --u-offset-x: calc((var(--u-slot-w) - var(--u-btn-w)) / 2);
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: var(--rail-w);
   min-width: 0;
   height: 100%;
   display: flex;
@@ -799,8 +807,9 @@ onBeforeUnmount(() => {
   border-right: 1px solid var(--border);
   padding: 14px 11px 12px;
   overflow: hidden;
-  z-index: 15;
+  z-index: 46;
   contain: layout style paint;
+  transition: width var(--dur-rail) var(--ease-rail);
 }
 
 .brand-header {
@@ -1699,7 +1708,7 @@ onBeforeUnmount(() => {
   background: var(--color-fg-subtle);
 }
 
-/* Fixed 4-Icon Utility Bar: [0: 一起听, 1: 听歌统计, 2: 设置, 3: 收起/展开] — GPU Composited */
+/* 4-Icon Utility Bar: Expanded [0: 收起, 1: 一起听, 2: 听歌统计, 3: 设置] <-> Collapsed [0: 一起听, 1: 听歌统计, 2: 设置, 3: 展开] — GPU Composited */
 .rail-utility-bar {
   position: relative;
   width: 100%;
@@ -1723,7 +1732,7 @@ onBeforeUnmount(() => {
   z-index: 0;
   opacity: 0;
   transform: translate3d(
-    calc(var(--active-idx, 0) * var(--u-slot-w) + var(--u-offset-x)),
+    calc(var(--active-exp-idx, 1) * var(--u-slot-w) + var(--u-offset-x)),
     0,
     0
   );
@@ -1749,7 +1758,7 @@ onBeforeUnmount(() => {
   place-items: center;
   color: var(--utility-fg);
   transform: translate3d(
-    calc(var(--u-idx, 0) * var(--u-slot-w) + var(--u-offset-x)),
+    calc(var(--u-exp-idx, 0) * var(--u-slot-w) + var(--u-offset-x)),
     0,
     0
   );
@@ -1845,11 +1854,11 @@ onBeforeUnmount(() => {
 }
 
 .left-rail.is-collapsed .rail-utility-indicator {
-  transform: translate3d(-1px, calc(var(--active-idx, 0) * 40px), 0);
+  transform: translate3d(-1px, calc(var(--active-col-idx, 0) * 40px), 0);
 }
 
 .left-rail.is-collapsed .rail-utility-btn {
-  transform: translate3d(-1px, calc(var(--u-idx, 0) * 40px), 0);
+  transform: translate3d(-1px, calc(var(--u-col-idx, 0) * 40px), 0);
 }
 
 /* Short window (e.g. 600px minHeight): tighten compact nav spacing and unify scrolling

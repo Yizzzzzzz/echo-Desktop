@@ -33,17 +33,15 @@ import {
   playTrackList,
   pushSearchHistory,
   removeSearchHistoryItem,
-  resolveEffectiveGlassTheme,
   searchInputRef,
   setSearchInputEl,
   showToast,
   toggleLikeTrack,
   trackKey,
-  updateSettings,
-  type GlassThemeId,
 } from '../state/appStore';
 import {
   formatTime,
+  getPlatformBadgeStyle,
   getPlatformColor,
   getPlatformLabel,
   isTauriRuntime,
@@ -341,19 +339,6 @@ function openXimalayaAlbumFromTrack(track: Track): void {
   });
 }
 
-function cycleThemeQuick(): void {
-  const order: GlassThemeId[] = ['midnight', 'oled', 'light'];
-  const labels: Record<GlassThemeId, string> = {
-    midnight: '午夜深色',
-    oled: '极夜纯黑',
-    light: '晨曦浅色',
-  };
-  const idx = order.indexOf(resolveEffectiveGlassTheme());
-  const next = order[(idx + 1) % order.length];
-  updateSettings('glassTheme', next);
-  showToast(`已切换至「${labels[next]}」主题`, 'info', 1800);
-}
-
 function onDocumentClick(e: MouseEvent): void {
   if (!dropdownOpen.value) return;
   if (wrapperRef.value && !wrapperRef.value.contains(e.target as Node)) {
@@ -611,6 +596,9 @@ onBeforeUnmount(() => {
                   <div class="search-track-main" @click="playFromSearch(idx)">
                     <div class="search-track-title-line">
                       <span class="search-track-title ellipsis">{{ track.title }}</span>
+                      <span class="badge badge-platform search-platform-mini" :style="getPlatformBadgeStyle(track.platform)">
+                        {{ getPlatformLabel(track.platform) }}
+                      </span>
                       <span v-if="isXimalayaPlatform(track.platform)" class="badge badge-danger restrict-mini">
                         禁下载
                       </span>
@@ -648,9 +636,9 @@ onBeforeUnmount(() => {
                     <button
                       type="button"
                       class="btn-icon"
-                      :class="{ active: isTrackLiked(track) }"
-                      :title="isTrackLiked(track) ? '取消喜欢' : '喜欢'"
-                      :aria-label="isTrackLiked(track) ? '取消喜欢' : '喜欢'"
+                      :class="{ 'is-liked': isTrackLiked(track) }"
+                      :title="isTrackLiked(track) ? '取消喜欢' : '加入我喜欢'"
+                      :aria-label="isTrackLiked(track) ? '取消喜欢' : '加入我喜欢'"
                       @click="toggleLikeTrack(track)"
                     >
                       <Icons :name="isTrackLiked(track) ? 'heart-filled' : 'heart'" :size="15" />
@@ -734,7 +722,9 @@ onBeforeUnmount(() => {
                   <div class="search-pl-info">
                     <div class="search-pl-title ellipsis">{{ item.title }}</div>
                     <div class="search-pl-meta">
-                      <span>{{ getPlatformLabel(item.platform) }}</span>
+                      <span class="badge badge-platform search-platform-mini" :style="getPlatformBadgeStyle(item.platform)">
+                        {{ getPlatformLabel(item.platform) }}
+                      </span>
                       <span v-if="item.trackCount"> · {{ item.trackCount }} 首</span>
                     </div>
                   </div>
@@ -788,16 +778,6 @@ onBeforeUnmount(() => {
         网页预览
       </span>
 
-      <button
-        type="button"
-        class="btn-icon"
-        title="切换主题（午夜深色 / 极夜纯黑 / 晨曦浅色）"
-        aria-label="切换主题"
-        @click="cycleThemeQuick"
-      >
-        <Icons name="palette" :size="17" />
-      </button>
-
       <!-- 无边框窗口控制组件挂载位（仅 Tauri 桌面端显示，网页预览自动隐藏） -->
       <div v-if="tauriEnv" class="window-controls-slot">
         <WindowControls />
@@ -810,7 +790,7 @@ onBeforeUnmount(() => {
 .topbar {
   position: absolute;
   top: 0;
-  left: 0;
+  left: var(--rail-w);
   right: 0;
   height: var(--topbar-h);
   display: flex;
@@ -820,6 +800,7 @@ onBeforeUnmount(() => {
   z-index: 40;
   flex-shrink: 0;
   -webkit-app-region: drag;
+  transition: left var(--dur-rail) var(--ease-rail);
 }
 
 /* Only soften the edge of the blur layer. Keep controls and the dropdown sharp. */
@@ -1158,9 +1139,11 @@ onBeforeUnmount(() => {
   color: var(--accent);
 }
 
-.restrict-mini {
+.restrict-mini,
+.search-platform-mini {
   padding: 0 5px;
   font-size: 10px;
+  flex-shrink: 0;
 }
 
 .search-track-sub {

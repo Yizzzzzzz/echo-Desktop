@@ -135,14 +135,14 @@ describe('Task 3 & 4: unified motion tokens, sidebar jank fix, and rounded app i
 
     const utilityStart = html.indexOf('aria-label="快捷功能入口"');
     const utilityHtml = html.slice(utilityStart);
+    const idxToggle = utilityHtml.indexOf('aria-controls="leftRail"');
     const idxTogether = utilityHtml.indexOf('aria-label="一起听"');
     const idxStats = utilityHtml.indexOf('aria-label="听歌统计"');
     const idxSettings = utilityHtml.indexOf('aria-label="设置"');
-    const idxToggle = utilityHtml.indexOf('aria-controls="leftRail"');
-    expect(idxTogether).toBeGreaterThan(-1);
+    expect(idxToggle).toBeGreaterThan(-1);
+    expect(idxTogether).toBeGreaterThan(idxToggle);
     expect(idxStats).toBeGreaterThan(idxTogether);
     expect(idxSettings).toBeGreaterThan(idxStats);
-    expect(idxToggle).toBeGreaterThan(idxSettings);
 
     const sfc = readFileSync(resolve(ROOT, 'src/ui/components/SidebarNav.vue'), 'utf8');
     const utilityBtnRule = sfc.match(/\.rail-utility-btn\s*\{[\s\S]*?\}/)?.[0] ?? '';

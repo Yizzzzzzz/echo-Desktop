@@ -3,8 +3,9 @@ import { invoke } from '@tauri-apps/api/core'
 import type { Track, ResolvedAudio } from './types'
 import { native } from './http'
 import { preview } from './race'
-import { canProbe, resolveOnce, resetNegativeCache, type GdAttempt } from './resolve'
+import { canProbe, resolveFromSource, resolveOnce, resetNegativeCache, supportedQualitiesForTrack, type GdAttempt, type ManualSourceTarget, type QualityLevel } from './resolve'
 import { probeSources } from './sources'
+import { insertTrackNext, normalizePlaybackRate, reorderQueue, shuffleTracks } from './queue'
 import { loadJSON, saveJSON, trackIdentity } from './store'
 import { ListeningSession, type ListeningUpdate } from './listening'
 
@@ -17,8 +18,12 @@ interface PlayerState {
   positionSec: number
   durationSec: number
   volume: number
+  playbackRate: number
+  quality: QualityLevel
   mode: Mode
   loading: boolean
+  switchingAudio: boolean
+  activeSource?: { name: string; extension?: string; kind?: ResolvedAudio['kind'] }
   error?: string
 }
 export function resumable(position: number, duration: number) {
@@ -35,12 +40,16 @@ function atEnd(position: number, duration: number) {
 }
 export class EchoPlayer {
   readonly state = reactive<PlayerState>({
-    queue: [], index: -1, playing: false, positionSec: 0, durationSec: 0, loading: false,
-    volume: loadJSON('volume', .8), mode: loadJSON<Mode>('mode', 'sequence')
+    queue: [], index: -1, playing: false, positionSec: 0, durationSec: 0, loading: false, switchingAudio: false,
+    volume: loadJSON('volume', .8),
+    playbackRate: normalizePlaybackRate(loadJSON('playback.rate', 1)),
+    quality: '320k',
+    mode: loadJSON<Mode>('mode', 'sequence')
   })
   private audio?: HTMLAudioElement
   private controller = new AbortController()
   private nextController = new AbortController()
+  private switchController?: AbortController
   private prepared?: Prepared
   private upcoming?: number
   private history: number[] = []
@@ -48,13 +57,42 @@ export class EchoPlayer {
   private savedQueue?: Track[]
   private seekToEnd = false
   private restored = false
-  private quality = '320k'
+  private quality: QualityLevel = '320k'
+  private volumeMultiplier = 1
   onListening?: (update: ListeningUpdate) => void
   onStorageError?: (error: unknown) => void
+  onBeforeNaturalAdvance?: (hasPlayableAfterCurrent: boolean) => boolean
+  isBlocked?: (track: Track) => boolean
   resume?: { read: (t: Track) => number, write: (t: Track, position: number, duration: number) => void }
+  private applyRate(audio: HTMLAudioElement) {
+    const rate = this.room ? 1 : this.state.playbackRate
+    audio.defaultPlaybackRate = rate
+    audio.playbackRate = rate
+    const el = audio as HTMLAudioElement & { preservesPitch?: boolean; webkitPreservesPitch?: boolean; mozPreservesPitch?: boolean }
+    if ('preservesPitch' in el) el.preservesPitch = true
+    if ('webkitPreservesPitch' in el) el.webkitPreservesPitch = true
+    if ('mozPreservesPitch' in el) el.mozPreservesPitch = true
+  }
+  private applyVolume(audio: HTMLAudioElement) {
+    audio.volume = Math.max(0, Math.min(1, this.state.volume * this.volumeMultiplier))
+  }
+  setVolumeMultiplier(multiplier: number) {
+    const clamped = Number.isFinite(multiplier) ? Math.max(0, Math.min(1, multiplier)) : 1
+    this.volumeMultiplier = clamped
+    if (this.audio) this.applyVolume(this.audio)
+  }
+  setPlaybackRate(rate: number) {
+    const normalized = normalizePlaybackRate(rate)
+    this.state.playbackRate = normalized
+    if (this.audio) this.applyRate(this.audio)
+    this.persist(() => saveJSON('playback.rate', normalized))
+    return normalized
+  }
   setQuality(value: string) {
-    if (value === this.quality) return
-    this.quality = value
+    const normalized: QualityLevel = value === '128k' || value === 'flac' ? value : '320k'
+    if (normalized === this.quality && this.state.quality === normalized) return
+    this.quality = normalized
+    this.state.quality = normalized
     this.clearPrefetch()
     if (this.state.playing) this.prefetch()
   }
@@ -148,14 +186,33 @@ export class EchoPlayer {
     if (this.relay) void invoke('release_stream', { url: this.relay }).catch(() => { })
     this.relay = undefined
     this.active = undefined
+    this.state.activeSource = undefined
     this.state.playing = false
+  }
+  private isSkipped(track: Track | undefined) {
+    return Boolean(track && this.isBlocked?.(track))
+  }
+  hasPlayableAfterCurrent() {
+    const { queue, index } = this.state
+    for (let i = index + 1; i < queue.length; i++) {
+      if (!this.isSkipped(queue[i])) return true
+    }
+    return false
   }
   private successor() {
     const { queue, index, mode, current } = this.state
     if (!queue.length) return
-    if (mode !== 'shuffle') return (index + 1) % queue.length
-    const ids = queue.flatMap((t, i) => sameTrack(t, current) ? [] : [i])
-    return ids.length ? ids[Math.floor(Math.random() * ids.length)] : (index + 1) % queue.length
+    if (mode !== 'shuffle') {
+      for (let step = 1; step <= queue.length; step++) {
+        const candidate = (index + step) % queue.length
+        if (!this.isSkipped(queue[candidate])) return candidate
+      }
+      return undefined
+    }
+    const ids = queue.flatMap((t, i) => sameTrack(t, current) || this.isSkipped(t) ? [] : [i])
+    if (ids.length) return ids[Math.floor(Math.random() * ids.length)]
+    if (current && !this.isSkipped(current)) return index
+    return undefined
   }
   private clearPrefetch() {
     this.nextController.abort()
@@ -187,6 +244,9 @@ export class EchoPlayer {
     signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
   }
   private async start(queue: Track[], index: number, remote?: Remote, restoreAt?: number) {
+    this.switchController?.abort()
+    this.switchController = undefined
+    this.state.switchingAudio = false
     this.savePosition(false)
     this.restored = false
     this.seekToEnd = false
@@ -232,14 +292,16 @@ export class EchoPlayer {
         this.relay = url
       } else if (t.platform === 'ximalaya') throw Error('喜马拉雅无缓存播放需要桌面端')
       this.active = source
+      this.state.activeSource = { name: source.sourceName, extension: source.extension, kind: source.kind }
       const audio = owned = this.audio = preloaded || new Audio()
       const current = () => this.audio === audio && !signal.aborted
       const fail = () => { if (current()) void this.recover(source) }
       const metadata = () => {
         if (!current()) return
+        this.applyRate(audio)
         if (Number.isFinite(audio.duration) && audio.duration > 0) {
           const n = audio.duration, expected = t.durationSec || 0
-          if (t.platform === 'ximalaya' ? expected >= 120 && n < expected * .7 && expected - n > 30 : preview(expected, n)) return fail()
+          if (source.kind !== 'local' && (t.platform === 'ximalaya' ? expected >= 120 && n < expected * .7 && expected - n > 30 : preview(expected, n))) return fail()
           s.durationSec = n
         }
         if (this.pendingPosition != null && audio.readyState >= 1) {
@@ -279,6 +341,7 @@ export class EchoPlayer {
       }
       audio.onplaying = () => {
         if (!current() || !this.wanted || audio.paused) return
+        this.applyRate(audio)
         waiting = false
         s.loading = false
         s.playing = true
@@ -295,12 +358,15 @@ export class EchoPlayer {
         this.wanted = false
         this.session = new ListeningSession(t, change => this.onListening?.(change))
         if (s.durationSec) s.positionSec = s.durationSec
+        if (this.onBeforeNaturalAdvance?.(this.hasPlayableAfterCurrent())) return
         if (source.kind === 'local') {
           if (s.mode === 'repeat-one') { this.position(0); void this.toggle() }
+          else if (s.queue.length > 1 && !this.room?.listener()) void this.next(true)
         } else if (!this.room?.listener()) void this.next(true)
       }
       audio.onerror = fail
-      audio.volume = s.volume
+      this.applyVolume(audio)
+      this.applyRate(audio)
       if (!preloaded) audio.src = url
       else metadata()
       if (!current()) return
@@ -381,6 +447,152 @@ export class EchoPlayer {
     const queue = tracks === this.state.queue ? tracks : tracks.slice()
     await this.start(queue, tracks.length ? Math.max(0, Math.min(Math.trunc(startIndex) || 0, tracks.length - 1)) : -1)
   }
+  async playShuffled(tracks: Track[]): Promise<boolean> {
+    if (this.room && !this.room.allowed()) return false
+    const playable = this.isBlocked ? tracks.filter(t => !this.isBlocked!(t)) : tracks.slice()
+    if (!playable.length) return false
+    const shuffled = shuffleTracks(playable)
+    this.state.mode = 'shuffle'
+    this.persist(() => saveJSON('mode', 'shuffle'))
+    await this.playTracks(shuffled, 0)
+    this.room?.publish('PLAYBACK_MODE')
+    return true
+  }
+  insertNext(track: Track): 'start' | 'inserted' | 'moved' | 'already-current' | 'forbidden' {
+    if (this.room && !this.room.allowed()) return 'forbidden'
+    const res = insertTrackNext(this.state.queue, this.state.index, track)
+    if (res.status === 'start') {
+      void this.playTracks(res.queue, 0)
+      return 'start'
+    }
+    if (res.status === 'already-current') return 'already-current'
+    this.state.queue = res.queue
+    this.state.index = res.index
+    this.queueChanged()
+    return res.status
+  }
+  moveQueueItem(fromIndex: number, toIndex: number): boolean {
+    if (this.room && !this.room.allowed()) return false
+    const res = reorderQueue(this.state.queue, this.state.index, fromIndex, toIndex)
+    if (!res.changed) return false
+    this.state.queue = res.queue
+    this.state.index = res.index
+    this.queueChanged()
+    return true
+  }
+  pause() {
+    if (!this.state.current || (this.room && !this.room.allowed())) return
+    if (!this.wanted && !this.state.playing) return
+    this.wanted = false
+    this.account()
+    this.audio?.pause()
+    this.state.loading = false
+    this.savePosition()
+    this.room?.publish('PAUSE')
+  }
+  async play() {
+    if (!this.state.current || (this.room && !this.room.allowed())) return
+    if (this.wanted && this.state.playing) return
+    await this.toggle()
+  }
+  private async swapActiveAudio(source: ResolvedAudio, expectedTrack: Track, signal: AbortSignal): Promise<ResolvedAudio> {
+    signal.throwIfAborted()
+    const resumePos = this.audio && Number.isFinite(this.audio.currentTime)
+      ? this.audio.currentTime
+      : this.state.positionSec
+    const wasPlaying = this.wanted || this.state.playing
+    const previousSource = this.active
+    const oldRelay = this.relay
+    const oldAudio = this.audio
+
+    // Detach old audio after resolving the new candidate cleanly
+    this.pendingPosition = resumePos
+    this.wanted = wasPlaying
+    this.controller.abort()
+    this.controller = new AbortController()
+    this.audio = undefined
+    this.relay = undefined
+    this.active = undefined
+    this.state.error = undefined
+    if (oldAudio) {
+      oldAudio.pause()
+      oldAudio.removeAttribute('src')
+      oldAudio.load()
+    }
+    if (oldRelay && oldRelay !== source.url) {
+      void invoke('release_stream', { url: oldRelay }).catch(() => {})
+    }
+    await this.load(source)
+    if (this.state.error) {
+      const errMsg = this.state.error
+      this.state.error = undefined
+      // Attempt to restore previous audio if available
+      if (previousSource && sameTrack(this.state.current, expectedTrack)) {
+        this.pendingPosition = resumePos
+        this.wanted = wasPlaying
+        await this.load(previousSource).catch(() => {})
+      }
+      throw Error(errMsg)
+    }
+    return source
+  }
+  async switchSource(target: ManualSourceTarget): Promise<ResolvedAudio> {
+    const track = this.state.current
+    if (!track) throw Error('当前没有正在播放的歌曲')
+    if (this.room?.listener()) throw Error('一起听听众无法手动切换音源')
+    this.switchController?.abort()
+    const localController = new AbortController()
+    this.switchController = localController
+    this.state.switchingAudio = true
+    try {
+      const resolved = await resolveFromSource(track, target, this.quality, localController.signal)
+      localController.signal.throwIfAborted()
+      if (!sameTrack(this.state.current, track)) throw Error('当前曲目已切换')
+      return await this.swapActiveAudio(resolved, track, localController.signal)
+    } finally {
+      if (this.switchController === localController) {
+        this.switchController = undefined
+        this.state.switchingAudio = false
+      }
+    }
+  }
+  async switchQuality(nextQuality: QualityLevel): Promise<ResolvedAudio> {
+    const track = this.state.current
+    if (!track) throw Error('当前没有正在播放的歌曲')
+    if (this.room?.listener()) throw Error('一起听听众无法切换音质')
+    const supported = supportedQualitiesForTrack(track)
+    if (!supported.includes(nextQuality)) {
+      throw Error('当前平台或曲目不支持切换此音质')
+    }
+    const prevQuality = this.quality
+    this.switchController?.abort()
+    const localController = new AbortController()
+    this.switchController = localController
+    this.state.switchingAudio = true
+    try {
+      const resolved = await resolveOnce(track, nextQuality, false, localController.signal)
+      localController.signal.throwIfAborted()
+      if (!sameTrack(this.state.current, track)) throw Error('当前曲目已切换')
+      if (nextQuality === 'flac' && resolved.extension && !/flac|wav|ape|alac/i.test(resolved.extension)) {
+        throw Error(`当前音源最高仅返回 ${resolved.extension.toUpperCase()}，暂不支持无损 FLAC`)
+      }
+      this.quality = nextQuality
+      this.state.quality = nextQuality
+      await this.swapActiveAudio(resolved, track, localController.signal)
+      this.clearPrefetch()
+      if (this.state.playing) this.prefetch()
+      return resolved
+    } catch (err) {
+      this.quality = prevQuality
+      this.state.quality = prevQuality
+      throw err
+    } finally {
+      if (this.switchController === localController) {
+        this.switchController = undefined
+        this.state.switchingAudio = false
+      }
+    }
+  }
   async toggle() {
     if (!this.state.current || this.room && !this.room.allowed()) return
     if (this.restored) {
@@ -404,7 +616,9 @@ export class EchoPlayer {
   async next(auto = false) {
     if (this.room && !this.room.allowed()) return
     const { queue, index, mode } = this.state
-    const next = auto && mode === 'repeat-one' ? index : this.upcoming ?? this.successor()
+    const next = auto && mode === 'repeat-one' && !this.isSkipped(queue[index])
+      ? index
+      : (this.upcoming != null && !this.isSkipped(queue[this.upcoming]) ? this.upcoming : this.successor())
     if (next == null || next < 0) return
     if (mode === 'shuffle') {
       if (this.history.length >= 100) this.history.shift()
@@ -415,7 +629,19 @@ export class EchoPlayer {
   async prev() {
     if (this.room && !this.room.allowed()) return
     const { queue, index, mode } = this.state
-    if (queue.length) await this.start(queue, (mode === 'shuffle' ? this.history.pop() : undefined) ?? (index + queue.length - 1) % queue.length)
+    if (!queue.length) return
+    if (mode === 'shuffle') {
+      while (this.history.length) {
+        const prevIdx = this.history.pop()!
+        if (prevIdx >= 0 && prevIdx < queue.length && !this.isSkipped(queue[prevIdx])) {
+          return this.start(queue, prevIdx)
+        }
+      }
+    }
+    for (let step = 1; step <= queue.length; step++) {
+      const candidate = (index + queue.length - step) % queue.length
+      if (!this.isSkipped(queue[candidate])) return this.start(queue, candidate)
+    }
   }
   private position(sec: number) {
     if (!Number.isFinite(sec)) return
@@ -440,7 +666,7 @@ export class EchoPlayer {
     if (!Number.isFinite(v)) return
     this.state.volume = Math.max(0, Math.min(1, v))
     if (!this.state.volume) this.account()
-    if (this.audio) this.audio.volume = this.state.volume
+    if (this.audio) this.applyVolume(this.audio)
     this.persist(() => saveJSON('volume', this.state.volume))
   }
   setMode(m: Mode) {

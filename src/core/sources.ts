@@ -87,7 +87,7 @@ export async function restoreDefaultSources() {
 }
 export function musicInfo(t: Track): Row {
   const r = t.raw || {}, types: Row[] = []
-  const source = ({ kugou: 'kg', kuwo: 'kw', netease: 'wy', qq: 'tx', migu: 'mg', ximalaya: 'xm', bilibili: 'bilibili', youtube: 'youtube' })[t.platform]
+  const source = ({ kugou: 'kg', kuwo: 'kw', netease: 'wy', qq: 'tx', migu: 'mg', ximalaya: 'xm', bilibili: 'bilibili', youtube: 'youtube', local: 'local' })[t.platform]
   const add = (type: string, hash?: string) => types.push(hash ? { type, hash } : { type })
   if (source === 'kg') {
     add('128k', r.hash)

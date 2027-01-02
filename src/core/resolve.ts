@@ -7,9 +7,69 @@ import { bili, biliHeaders, biliPart, searchTracks } from './search'
 import { gdMatches, GdLimit, maxPreviewRetryRounds, preview, PreviewOnlyError, prompt, race, ranked, type Lane } from './race'
 import { listSources, probeSources, scriptAudio } from './sources'
 import { kgSignature } from './signing'
+import { resolveLocalAudioUrl } from './localMusic'
 import type { Track, ResolvedAudio } from './types'
 import { xmDirect } from './ximalaya'
 import { ytDirect } from './youtube'
+
+export type QualityLevel = '128k' | '320k' | 'flac'
+export type ManualSourceTarget =
+  | { kind: 'auto' }
+  | { kind: 'direct' }
+  | { kind: 'script'; id: string }
+  | { kind: 'gd' }
+
+export interface ManualSourceOption {
+  target: ManualSourceTarget
+  label: string
+  kind: ManualSourceTarget['kind']
+}
+
+export function supportedQualitiesForTrack(t: Track | undefined | null): QualityLevel[] {
+  if (!t) return []
+  if (t.platform === 'local' || t.platform === 'ximalaya' || t.platform === 'bilibili' || t.platform === 'youtube') {
+    return []
+  }
+  const hasEnabledScripts = listSources().some(s => s.enabled)
+  if (t.platform === 'kugou' && !hasEnabledScripts) {
+    const levels: QualityLevel[] = []
+    if (t.raw?.hash) levels.push('128k')
+    if (t.raw?.['320hash']) levels.push('320k')
+    if (t.raw?.sqhash) levels.push('flac')
+    return levels.length ? levels : ['128k']
+  }
+  return ['128k', '320k', 'flac']
+}
+
+export function listManualSourceOptions(t: Track | undefined | null): ManualSourceOption[] {
+  if (!t) return []
+  if (t.platform === 'local') {
+    return [{ target: { kind: 'direct' }, label: '本地音乐', kind: 'direct' }]
+  }
+  if (t.platform === 'ximalaya') {
+    return [{ target: { kind: 'direct' }, label: '喜马拉雅直连', kind: 'direct' }]
+  }
+  if (t.platform === 'bilibili') {
+    return [{ target: { kind: 'direct' }, label: '哔哩哔哩直连', kind: 'direct' }]
+  }
+  if (t.platform === 'youtube') {
+    return [{ target: { kind: 'direct' }, label: 'YouTube 直连', kind: 'direct' }]
+  }
+  const options: ManualSourceOption[] = [
+    { target: { kind: 'auto' }, label: '自动竞速', kind: 'auto' },
+  ]
+  if (t.platform === 'netease') {
+    options.push({ target: { kind: 'direct' }, label: '网易云直连', kind: 'direct' })
+  } else if (t.platform === 'kugou') {
+    options.push({ target: { kind: 'direct' }, label: '酷狗直连', kind: 'direct' })
+  }
+  for (const s of listSources()) {
+    if (!s.enabled) continue
+    options.push({ target: { kind: 'script', id: s.id }, label: s.name, kind: 'script' })
+  }
+  options.push({ target: { kind: 'gd' }, label: 'GD 音乐台', kind: 'gd' })
+  return options
+}
 
 function usable(url: string) { return validUrl(url) && !prompt(url) }
 function validate(audio: ResolvedAudio, excluded: Set<string>) {
@@ -151,6 +211,11 @@ interface Ledger {
 }
 export async function resolveOnce(t: Track, quality = '320k', prefetch = false, signal?: AbortSignal, excluded = new Set<string>(), download = false, gdAttempt: GdAttempt = { used: false }): Promise<ResolvedAudio> {
   signal?.throwIfAborted()
+  if (t.platform === 'local') {
+    if (download) throw Error('本地音乐已在本地，无需下载')
+    const local = await abortable(resolveLocalAudioUrl(t), signal)
+    return { url: local.url, kind: 'local', sourceName: '本地音乐', extension: local.extension }
+  }
   if (download && t.platform === 'ximalaya') throw Error('喜马拉雅仅支持在线播放，禁止下载')
   // Provider calls that take no signal are still bounded by it at this
   // boundary: aborting unblocks the caller immediately. P1-01.
@@ -245,7 +310,54 @@ async function resolveRound(t: Track, quality: string, prefetch: boolean, signal
   }, signal)
 }
 export function resetNegativeCache() { negative.clear() }
-export const canProbe = (t: Track) => !['bilibili', 'youtube', 'ximalaya'].includes(t.platform) && listSources().length > 0
+export const canProbe = (t: Track) => !['bilibili', 'youtube', 'ximalaya', 'local'].includes(t.platform) && listSources().length > 0
+
+export async function resolveFromSource(
+  t: Track,
+  target: ManualSourceTarget,
+  quality: string = '320k',
+  signal?: AbortSignal,
+): Promise<ResolvedAudio> {
+  signal?.throwIfAborted()
+  if (target.kind === 'auto') {
+    return resolveOnce(t, quality, false, signal)
+  }
+  if (t.platform === 'local') {
+    if (target.kind !== 'direct') {
+      throw Error('本地音乐不支持切换到在线音源')
+    }
+    const local = await abortable(resolveLocalAudioUrl(t), signal)
+    return { url: local.url, kind: 'local', sourceName: '本地音乐', extension: local.extension }
+  }
+  const s = signal ?? new AbortController().signal
+  const excluded = new Set<string>()
+  const checked: Checked = async (input, sig) => {
+    const audio = await input
+    if (prompt(audio.url)) throw new PreviewOnlyError('音频仅提供试听', audio.url)
+    return inspect(validate(audio, excluded), t.durationSec || 0, sig, false)
+  }
+  if (target.kind === 'direct') {
+    if (t.platform === 'ximalaya') return abortable(xmDirect(t), signal)
+    if (t.platform === 'bilibili') return abortable(biliAudio(t), signal)
+    if (t.platform === 'youtube') return abortable(ytDirect(t.platformId), signal)
+    if (t.platform === 'netease') return checked(netease(t, quality, s), s)
+    if (t.platform === 'kugou') return checked(kugou(t, quality, s, excluded), s)
+    throw Error('该平台不支持直连解析，请选择自定义音源或自动竞速')
+  }
+  if (target.kind === 'script') {
+    const script = listSources().find(item => item.id === target.id)
+    if (!script) throw Error('指定的自定义音源不存在或已删除')
+    return checked(scriptAudio(script, t, quality, s, false), s)
+  }
+  if (target.kind === 'gd') {
+    if (['ximalaya', 'bilibili', 'youtube'].includes(t.platform)) {
+      throw Error('该平台曲目不支持 GD 音乐台解析')
+    }
+    return gd(t, s, excluded, checked)
+  }
+  throw Error('未知音源目标')
+}
+
 export async function resolveTrack(t: Track, quality = '320k'): Promise<ResolvedAudio> {
   const gdAttempt: GdAttempt = { used: false }
   try { return await resolveOnce(t, quality, false, undefined, new Set(), false, gdAttempt) }
@@ -259,6 +371,7 @@ export async function resolveTrack(t: Track, quality = '320k'): Promise<Resolved
 const downloads = new Map<string, { controller: AbortController, sending: boolean }>()
 
 export async function downloadTrack(t: Track, quality = '320k', transferId: string = crypto.randomUUID()): Promise<string> {
+  if (t.platform === 'local') throw Error('本地音乐已在本地，无需下载')
   if (t.platform === 'ximalaya') throw Error('喜马拉雅仅支持在线播放，禁止下载')
   if (!native()) throw Error('网页预览不支持下载，请使用桌面端')
   if (!transferId || downloads.has(transferId)) throw Error('下载编号无效或重复')

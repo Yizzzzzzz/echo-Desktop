@@ -1,5 +1,5 @@
 import { player } from '../../core';
-import { appStore, searchInputRef } from '../state/appStore';
+import { appStore, handleShortcutCommand, searchInputRef } from '../state/appStore';
 import { dialogState, resolveCurrentDialog } from '../state/dialog';
 
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -12,6 +12,8 @@ function isTypingTarget(target: EventTarget | null): boolean {
 export function hasBlockingModalOpen(): boolean {
   return Boolean(
     dialogState.current ||
+      appStore.update.modalOpen ||
+      appStore.sleepTimerModalOpen ||
       appStore.qrModalPlatform ||
       appStore.addToPlaylistTracks ||
       appStore.biliPartsModal ||
@@ -23,12 +25,56 @@ export function dispatchGlobalShortcut(
   e: KeyboardEvent,
   onTogglePlayback: () => void,
 ): void {
+  // 媒体键支持（当开启系统媒体键且窗口聚焦时响应）
+  if (appStore.settings.mediaKeysEnabled) {
+    if (e.key === 'MediaPlayPause' || e.code === 'MediaPlayPause') {
+      e.preventDefault();
+      onTogglePlayback();
+      return;
+    }
+    if (e.key === 'MediaTrackNext' || e.code === 'MediaTrackNext') {
+      e.preventDefault();
+      handleShortcutCommand('next');
+      return;
+    }
+    if (e.key === 'MediaTrackPrevious' || e.code === 'MediaTrackPrevious') {
+      e.preventDefault();
+      handleShortcutCommand('prev');
+      return;
+    }
+  }
+
+  // 全局播放快捷键（窗口聚焦时兜底：Ctrl+Alt+Space / Ctrl+Alt+Left / Ctrl+Alt+Right）
+  if (appStore.settings.globalShortcutsEnabled && e.ctrlKey && e.altKey && !e.metaKey && !e.shiftKey) {
+    if (e.code === 'Space' || e.key === ' ') {
+      e.preventDefault();
+      onTogglePlayback();
+      return;
+    }
+    if (e.key === 'ArrowLeft' || e.code === 'ArrowLeft') {
+      e.preventDefault();
+      handleShortcutCommand('prev');
+      return;
+    }
+    if (e.key === 'ArrowRight' || e.code === 'ArrowRight') {
+      e.preventDefault();
+      handleShortcutCommand('next');
+      return;
+    }
+  }
+
   // Esc 依次关闭居中确认弹窗 / 业务弹窗 / 队列抽屉 / 沉浸舞台（单次仅关最上层）
   if (e.key === 'Escape') {
     if (dialogState.current) {
       if (dialogState.current.closeOnEsc) {
         resolveCurrentDialog(false, dialogState.current.id);
       }
+    } else if (appStore.update.modalOpen) {
+      if (!['downloading', 'verifying', 'launching'].includes(appStore.update.status)) {
+        appStore.update.modalOpen = false;
+      }
+    } else if (appStore.sleepTimerModalOpen) {
+      appStore.sleepTimerModalOpen = false;
     } else if (appStore.qrModalPlatform) {
       appStore.qrModalForceRescan = false;
       appStore.qrModalPlatform = null;
