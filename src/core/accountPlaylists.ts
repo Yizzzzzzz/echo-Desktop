@@ -217,7 +217,7 @@ export async function qqPlaylists(headers: Fields, checkAccount?: () => void) {
   const { request, uin } = qqAccount(headers)
   const playlists = new Map<string, AccountPlaylist>()
   function append(data: Row, kind: 'created' | 'favorite', offset = 0, knownTotal?: number) {
-    const scene = kind === 'created' ? '自建歌单' : '收藏歌单'
+    const scene = kind === 'created' ? '歌单' : '收藏歌单'
     const page = rows(data)
     if (!page) throw Error('QQ 音乐未返回歌单列表（' + scene + ' req.data）')
     const { items, rawCount } = page
@@ -234,7 +234,7 @@ export async function qqPlaylists(headers: Fields, checkAccount?: () => void) {
   try {
     append(await request('music.musicasset.PlaylistBaseRead', 'GetPlaylistByUin', { uin }), 'created')
   } catch (err) {
-    failures.push('自建歌单加载失败，' + errorMessage(err))
+    failures.push('歌单加载失败，' + errorMessage(err))
   }
   let offset = 0
   let knownTotal: number | undefined

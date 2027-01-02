@@ -1,17 +1,18 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { player } from './core';
 import {
   appStore,
   broadcastTogetherState,
   currentRoute,
   initAppStore,
-  searchInputRef,
   showToast,
 } from './ui/state/appStore';
+import { dispatchGlobalShortcut } from './ui/utils/globalShortcuts';
 import { toChineseError } from './ui/utils/format';
 import AddToPlaylistModal from './ui/components/AddToPlaylistModal.vue';
 import DesktopClose from './ui/components/DesktopClose.vue';
+import DialogHost from './ui/components/DialogHost.vue';
 import BiliPartsModal from './ui/components/BiliPartsModal.vue';
 import NowPlayingOverlay from './ui/components/NowPlayingOverlay.vue';
 import PlayerBar from './ui/components/PlayerBar.vue';
@@ -35,6 +36,21 @@ initAppStore();
 
 const route = computed(() => currentRoute());
 const initialRailNoTransition = ref(true);
+const isRailAnimating = ref(false);
+let railAnimTimer: number | null = null;
+
+watch(
+  () => appStore.settings.sidebarCollapsed,
+  () => {
+    if (initialRailNoTransition.value || typeof window === 'undefined') return;
+    isRailAnimating.value = true;
+    if (railAnimTimer !== null) window.clearTimeout(railAnimTimer);
+    railAnimTimer = window.setTimeout(() => {
+      isRailAnimating.value = false;
+      railAnimTimer = null;
+    }, 340);
+  },
+);
 
 const routeStageKey = computed(() => {
   const r = route.value;
@@ -45,62 +61,8 @@ const routeStageKey = computed(() => {
   return r.name;
 });
 
-function isTypingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
-}
-
 function handleGlobalShortcuts(e: KeyboardEvent): void {
-  // Ctrl+K 或 Cmd+K 聚焦顶栏搜索框
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-    e.preventDefault();
-    searchInputRef.value?.focus();
-    searchInputRef.value?.select();
-    return;
-  }
-
-  // Esc 依次关闭弹窗 / 播放页 / 队列抽屉
-  if (e.key === 'Escape') {
-    if (appStore.qrModalPlatform) {
-      appStore.qrModalForceRescan = false;
-      appStore.qrModalPlatform = null;
-    } else if (appStore.addToPlaylistTracks) {
-      appStore.addToPlaylistTracks = null;
-      appStore.onAddedToLiked = null;
-    } else if (appStore.biliPartsModal) {
-      appStore.biliPartsModal = null;
-    } else if (appStore.createPlaylistModalOpen) {
-      appStore.createPlaylistModalOpen = false;
-    } else if (appStore.queueOpen) {
-      appStore.queueOpen = false;
-    } else if (appStore.nowPlayingOpen) {
-      appStore.nowPlayingOpen = false;
-    }
-    return;
-  }
-
-  if (isTypingTarget(e.target)) return;
-
-  if (e.key === '/') {
-    e.preventDefault();
-    searchInputRef.value?.focus();
-    return;
-  }
-
-  if (e.key.toLowerCase() === 'l' && player.state.current) {
-    e.preventDefault();
-    appStore.nowPlayingFocusLyrics = true;
-    appStore.nowPlayingOpen = !appStore.nowPlayingOpen;
-    return;
-  }
-
-  const targetEl = e.target instanceof HTMLElement ? e.target : null;
-  if (e.code === 'Space' && targetEl?.closest('button, a, [role="slider"]')) return;
-  if (e.code === 'Space' && player.state.current) {
-    e.preventDefault();
-    togglePlayback();
-  }
+  dispatchGlobalShortcut(e, togglePlayback);
 }
 
 function togglePlayback(): void {
@@ -120,6 +82,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', handleGlobalShortcuts);
+  if (railAnimTimer !== null) window.clearTimeout(railAnimTimer);
 });
 </script>
 
@@ -131,6 +94,7 @@ onBeforeUnmount(() => {
     :class="{
       'rail-collapsed': appStore.settings.sidebarCollapsed,
       'rail-no-transition': initialRailNoTransition,
+      'is-rail-animating': isRailAnimating,
     }"
   >
     <!-- 左侧可收起导航栏（贴底延伸至界面最底部，不被播放栏遮挡） -->
@@ -175,6 +139,9 @@ onBeforeUnmount(() => {
     <QrLoginModal />
     <AddToPlaylistModal />
     <BiliPartsModal />
+
+    <!-- 应用内居中提示 / 确认弹窗（最高层级，不被其他弹窗/抽屉遮挡） -->
+    <DialogHost />
 
     <!-- 全局中文提示条 -->
     <DesktopClose @toggle="togglePlayback" />

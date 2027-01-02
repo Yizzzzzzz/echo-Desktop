@@ -203,7 +203,7 @@ test('QQ sync only accepts an empty page when it does not contradict the reporte
   await expect(syncAccountPlaylists('qq')).rejects.toThrow('未返回歌单列表')
   qqReply({ v_playlist: [], total: 2 })
   qqReply({ total: 0 })
-  await expect(syncAccountPlaylists('qq')).rejects.toThrow('自建歌单返回空页')
+  await expect(syncAccountPlaylists('qq')).rejects.toThrow('QQ 音乐歌单返回空页')
   qqReply({ total: 0 })
   qqReply({ v_custom_fav: favorites, total: 50 })
   qqReply({ v_fav_playlist: [], total: 50 })
@@ -225,7 +225,7 @@ test.each([
 test('QQ sync skips invalid total aliases and accepts explicit zero totals without arrays', async () => {
   qqReply({ v_playlist: [], total: '', total_num: 2 })
   qqReply({ total: 0 })
-  await expect(syncAccountPlaylists('qq')).rejects.toThrow('自建歌单返回空页，已读取 0/2')
+  await expect(syncAccountPlaylists('qq')).rejects.toThrow('QQ 音乐歌单返回空页，已读取 0/2')
   qqReply({ total: '', total_num: 0 })
   qqReply({ fav: { total: 0 } })
   expect(await syncAccountPlaylists('qq')).toEqual([])
@@ -253,7 +253,7 @@ test('QQ sync retains the favorite total when the next empty page omits it', asy
 test('QQ does not mistake a nested zero or a conflicting later total for an empty account', async () => {
   qqReply({ total: 2, info: { count: 0 } })
   qqReply({ total: 0 })
-  await expect(syncAccountPlaylists('qq')).rejects.toThrow(/自建歌单.*未返回歌单列表/)
+  await expect(syncAccountPlaylists('qq')).rejects.toThrow(/^歌单加载失败，.*未返回歌单列表/)
   qqReply({ total: 0 })
   qqReply({ v_fav_playlist: favorites, total: 51 })
   qqReply({ total: 0 })

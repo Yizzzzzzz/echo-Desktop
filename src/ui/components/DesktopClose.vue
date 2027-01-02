@@ -59,12 +59,30 @@ onBeforeUnmount(() => {
 
 <style scoped>
 dialog {
+  width: min(400px, calc(100vw - 32px));
   margin: auto;
   padding: 0;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
   background: var(--color-card);
   color: var(--color-fg);
+  box-shadow: var(--shadow-modal);
+  overflow: hidden;
 }
-dialog::backdrop { background: rgba(0, 0, 0, 0.4); }
+dialog[open] {
+  animation: dialogReveal var(--motion-duration) var(--motion-ease) both;
+}
+dialog::backdrop {
+  background: rgba(0, 0, 0, 0.52);
+}
+@keyframes dialogReveal {
+  from {
+    opacity: 0;
+    transform: translate3d(0, var(--motion-shift-md), 0) scale(var(--motion-scale-enter));
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
 </style>

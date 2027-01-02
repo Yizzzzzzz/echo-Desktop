@@ -276,14 +276,20 @@ async function locateCurrent(): Promise<void> {
   border-color: transparent;
 }
 
-.drawer-enter-active,
-.drawer-leave-active {
-  transition: opacity var(--dur-medium) var(--ease-emphasized-decel);
+.drawer-enter-active {
+  transition: opacity var(--motion-duration) var(--motion-ease);
 }
 
-.drawer-enter-active .queue-drawer,
+.drawer-leave-active {
+  transition: opacity var(--motion-duration-exit) var(--motion-ease-exit);
+}
+
+.drawer-enter-active .queue-drawer {
+  transition: transform var(--motion-duration) var(--motion-ease);
+}
+
 .drawer-leave-active .queue-drawer {
-  transition: transform var(--dur-medium) var(--ease-emphasized-decel);
+  transition: transform var(--motion-duration-exit) var(--motion-ease-exit);
 }
 
 .drawer-enter-from,
@@ -293,6 +299,6 @@ async function locateCurrent(): Promise<void> {
 
 .drawer-enter-from .queue-drawer,
 .drawer-leave-to .queue-drawer {
-  transform: translateX(100%);
+  transform: translate3d(100%, 0, 0);
 }
 </style>

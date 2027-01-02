@@ -225,7 +225,7 @@ function openNowPlaying(focusLyrics = false): void {
         </div>
       </div>
 
-      <!-- 右侧：一起听、加歌单、下载、歌词、队列 -->
+      <!-- 右侧：一起听、加歌单、下载、队列 -->
       <div class="bar-right">
         <button
           v-if="isAnyTogetherConnected()"
@@ -268,18 +268,6 @@ function openNowPlaying(focusLyrics = false): void {
           aria-label="喜马拉雅源因版权限制禁止下载"
         >
           <Icons name="ban" :size="16" />
-        </button>
-
-        <button
-          type="button"
-          class="btn-icon"
-          :class="{ active: appStore.nowPlayingOpen }"
-          :disabled="!current"
-          title="逐字歌词舞台 (L)"
-          aria-label="打开逐字歌词舞台"
-          @click="openNowPlaying(true)"
-        >
-          <Icons name="lyrics" :size="17" />
         </button>
 
         <button
@@ -340,6 +328,7 @@ function openNowPlaying(focusLyrics = false): void {
   position: relative;
   border-radius: 10px;
   flex-shrink: 0;
+  display: inline-flex;
   transition: opacity var(--dur-fast) var(--ease-standard);
 }
 
@@ -360,7 +349,8 @@ function openNowPlaying(focusLyrics = false): void {
   transition: opacity var(--dur-fast) var(--ease-standard);
 }
 
-.bar-cover-btn:hover .cover-hover-mask {
+.bar-cover-btn:hover .cover-hover-mask,
+.bar-cover-btn:focus-visible .cover-hover-mask {
   opacity: 1;
 }
 

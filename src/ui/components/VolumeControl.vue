@@ -96,6 +96,7 @@ watch(open, (visible, _, onCleanup) => {
   box-shadow: var(--shadow-dropdown), 0 0 0 1px var(--border);
   color: var(--color-fg);
   font-size: 13px;
+  animation: volPopIn var(--motion-duration-fast) var(--motion-ease) both;
 }
 .volume-panel::after {
   content: '';
@@ -132,8 +133,19 @@ watch(open, (visible, _, onCleanup) => {
   height: 40px;
   border-top: 1px solid var(--border);
   color: var(--color-fg-muted);
+  transition: color var(--motion-duration-fast) var(--motion-ease);
 }
 .volume-panel button:hover {
   color: var(--accent);
+}
+@keyframes volPopIn {
+  from {
+    opacity: 0;
+    transform: translate3d(-50%, var(--motion-shift-sm), 0) scale(var(--motion-scale-enter));
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(-50%, 0, 0) scale(1);
+  }
 }
 </style>

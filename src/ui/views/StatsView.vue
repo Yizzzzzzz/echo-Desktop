@@ -1203,7 +1203,7 @@ function executeClearEvents(): void {
   max-width: 24px;
   border-radius: 4px 4px 2px 2px;
   background: var(--accent);
-  transition: height 0.2s var(--ease-standard);
+  transition: height var(--motion-duration) var(--motion-ease);
 }
 
 .bar-col.selected .bar-fill {
@@ -1257,7 +1257,7 @@ function executeClearEvents(): void {
 .pbar-fill {
   height: 100%;
   border-radius: 999px;
-  transition: width 0.2s var(--ease-standard);
+  transition: width var(--motion-duration) var(--motion-ease);
 }
 
 /* Ranking lists */

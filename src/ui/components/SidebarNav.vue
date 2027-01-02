@@ -25,6 +25,7 @@ import {
 } from '../state/appStore';
 import { buildCompactPlaylistEntries } from '../utils/compactPlaylists';
 import { getPlatformColor, getPlatformLabel, getQrLoginPlatforms } from '../utils/format';
+import appIconUrl from '../../assets/app-icon.png';
 import CoverImage from './CoverImage.vue';
 import Icons from './Icons.vue';
 
@@ -185,12 +186,7 @@ onBeforeUnmount(() => {
         aria-label="Echo 首页"
         @click="navigate({ name: 'home' })"
       >
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <rect x="3" y="9" width="2.8" height="6" rx="1.4" fill="currentColor" opacity="0.55" />
-          <rect x="7.8" y="5" width="2.8" height="14" rx="1.4" fill="currentColor" />
-          <rect x="12.6" y="3" width="2.8" height="18" rx="1.4" fill="var(--accent)" />
-          <rect x="17.4" y="7" width="2.8" height="10" rx="1.4" fill="currentColor" />
-        </svg>
+        <img :src="appIconUrl" alt="" class="brand-logo-img" draggable="false" />
       </button>
       <div class="brand-title-wrap" :aria-hidden="collapsed" data-tauri-drag-region>
         <div class="brand-name" data-tauri-drag-region>Echo</div>
@@ -707,11 +703,11 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <!-- 底部 4 按钮固定顺序（展开横排左到右、收起竖排上到下，DOM 顺序不变、连续平滑移动） -->
+      <!-- 底部 4 按钮固定顺序（展开横排左到右、收起竖排上到下，DOM 顺序不变、纯合成层平滑移动） -->
       <nav class="rail-utility-bar" aria-label="快捷功能入口">
         <span
           class="rail-utility-indicator"
-          :class="{ 'is-visible': !collapsed && activeUtilityIndex >= 0 }"
+          :class="{ 'is-visible': activeUtilityIndex >= 0 }"
           :style="{ '--active-idx': Math.max(0, activeUtilityIndex) }"
           aria-hidden="true"
         />
@@ -726,7 +722,9 @@ onBeforeUnmount(() => {
           aria-label="一起听"
           @click="navigate({ name: 'together' })"
         >
-          <Icons name="together" :size="16" />
+          <span class="utility-btn-glyph">
+            <Icons name="together" :size="16" />
+          </span>
           <span v-if="isAnyTogetherConnected()" class="utility-live-dot" aria-hidden="true" />
         </button>
 
@@ -740,7 +738,9 @@ onBeforeUnmount(() => {
           aria-label="听歌统计"
           @click="navigate({ name: 'stats' })"
         >
-          <Icons name="stats" :size="16" />
+          <span class="utility-btn-glyph">
+            <Icons name="stats" :size="16" />
+          </span>
         </button>
 
         <!-- 2: 设置 -->
@@ -753,7 +753,9 @@ onBeforeUnmount(() => {
           aria-label="设置"
           @click="navigate({ name: 'settings' })"
         >
-          <Icons name="settings" :size="16" />
+          <span class="utility-btn-glyph">
+            <Icons name="settings" :size="16" />
+          </span>
         </button>
 
         <!-- 3: 收起 / 展开 -->
@@ -767,7 +769,9 @@ onBeforeUnmount(() => {
           :aria-label="collapsed ? '展开侧栏' : '收起侧栏'"
           @click="toggleSidebar"
         >
-          <Icons name="sidebar" :size="16" />
+          <span class="utility-btn-glyph">
+            <Icons name="sidebar" :size="16" />
+          </span>
         </button>
       </nav>
     </div>
@@ -782,6 +786,11 @@ onBeforeUnmount(() => {
   --rail-cover-size: 30px;
   --rail-cover-radius: 7px;
   --rail-compact-btn-w: 44px;
+  --rail-inner-expanded: calc(var(--rail-w-expanded) - 22px);
+  --u-btn-w: 40px;
+  --u-btn-h: 34px;
+  --u-slot-w: calc((var(--rail-inner-expanded) - 8px) / 4);
+  --u-offset-x: calc((var(--u-slot-w) - var(--u-btn-w)) / 2);
   min-width: 0;
   height: 100%;
   display: flex;
@@ -791,7 +800,7 @@ onBeforeUnmount(() => {
   padding: 14px 11px 12px;
   overflow: hidden;
   z-index: 15;
-  transition: padding var(--dur-rail) var(--ease-rail);
+  contain: layout style paint;
 }
 
 .brand-header {
@@ -804,47 +813,50 @@ onBeforeUnmount(() => {
   overflow: hidden;
   flex-shrink: 0;
   -webkit-app-region: drag;
-  transition:
-    gap var(--dur-rail) var(--ease-rail),
-    padding var(--dur-rail) var(--ease-rail),
-    margin-bottom var(--dur-rail) var(--ease-rail);
 }
 
 .brand-logo {
   width: 38px;
   height: 38px;
-  border-radius: 10px;
-  background: var(--color-muted);
+  border-radius: 9px;
+  background: transparent;
   color: var(--color-fg);
   display: grid;
   place-items: center;
   flex-shrink: 0;
+  overflow: hidden;
   -webkit-app-region: no-drag;
   transition:
-    background-color var(--dur-fast) var(--ease-standard),
-    transform var(--dur-fast) var(--ease-standard);
+    opacity var(--motion-duration-fast) var(--motion-ease),
+    transform var(--motion-duration-fast) var(--motion-ease);
+}
+
+.brand-logo-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 9px;
+  display: block;
 }
 
 .brand-logo:hover {
-  background: var(--color-muted-hover);
+  opacity: 0.9;
 }
 
 .brand-logo:active {
-  transform: scale(0.98);
+  transform: scale(var(--motion-scale-press));
 }
 
 .brand-title-wrap {
   min-width: 0;
   flex: 1 1 0;
-  max-width: 170px;
   overflow: hidden;
   white-space: nowrap;
   opacity: 1;
-  transform: translateX(0);
+  transform: translate3d(0, 0, 0);
   transition:
-    opacity var(--dur-rail-fade) var(--ease-rail),
-    max-width var(--dur-rail) var(--ease-rail),
-    transform var(--dur-rail) var(--ease-rail);
+    opacity var(--dur-rail-fade) var(--motion-ease),
+    transform var(--motion-duration-rail) var(--motion-ease);
 }
 
 .brand-name {
@@ -891,7 +903,6 @@ onBeforeUnmount(() => {
   overflow-x: hidden;
   padding-right: 2px;
   padding-bottom: 6px;
-  transition: padding-right var(--dur-rail) var(--ease-rail);
 }
 
 /* Collapsed compact navigation: fixed top buttons + scrollable playlist covers */
@@ -908,12 +919,12 @@ onBeforeUnmount(() => {
   gap: var(--rail-row-gap);
   padding-top: 2px;
   opacity: 0;
-  transform: translateX(4px);
+  transform: translate3d(var(--motion-shift-sm), 0, 0);
   visibility: hidden;
   pointer-events: none;
   transition:
-    opacity var(--dur-rail-fade-out) var(--ease-rail),
-    transform var(--dur-rail) var(--ease-rail),
+    opacity var(--dur-rail-fade-out) var(--motion-ease),
+    transform var(--motion-duration-rail) var(--motion-ease),
     visibility 0s linear var(--dur-rail-fade-out);
 }
 
@@ -1001,12 +1012,12 @@ onBeforeUnmount(() => {
   min-width: calc(var(--rail-w-expanded) - 30px);
   padding-top: 2px;
   opacity: 1;
-  transform: translateX(0);
+  transform: translate3d(0, 0, 0);
   visibility: visible;
   pointer-events: auto;
   transition:
-    opacity var(--dur-rail-fade) var(--ease-rail),
-    transform var(--dur-rail) var(--ease-rail),
+    opacity var(--dur-rail-fade) var(--motion-ease),
+    transform var(--motion-duration-rail) var(--motion-ease),
     visibility 0s linear 0s;
 }
 
@@ -1591,27 +1602,23 @@ onBeforeUnmount(() => {
   border-top: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  transition: gap var(--dur-rail) var(--ease-rail), padding-top var(--dur-rail) var(--ease-rail);
+  gap: 8px;
 }
 
 .account-card {
   width: 100%;
-  height: 52px;
+  height: 46px;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 7px 8px;
+  padding: 6px 5.5px;
   border-radius: var(--radius-sm);
   background: transparent;
   text-align: left;
   overflow: hidden;
   transition:
-    height var(--dur-rail) var(--ease-rail),
-    padding var(--dur-rail) var(--ease-rail),
-    gap var(--dur-rail) var(--ease-rail),
-    background-color var(--dur-fast) var(--ease-standard),
-    transform var(--dur-fast) var(--ease-standard);
+    background-color var(--motion-duration-fast) var(--motion-ease),
+    transform var(--motion-duration-fast) var(--motion-ease);
 }
 
 .account-card:hover {
@@ -1619,7 +1626,7 @@ onBeforeUnmount(() => {
 }
 
 .account-card:active {
-  transform: scale(0.98);
+  transform: scale(var(--motion-scale-press));
 }
 
 .account-avatar {
@@ -1651,15 +1658,13 @@ onBeforeUnmount(() => {
 .account-meta {
   min-width: 0;
   flex: 1 1 0;
-  max-width: 164px;
   overflow: hidden;
   white-space: nowrap;
   opacity: 1;
-  transform: translateX(0);
+  transform: translate3d(0, 0, 0);
   transition:
-    opacity var(--dur-rail-fade) var(--ease-rail),
-    max-width var(--dur-rail) var(--ease-rail),
-    transform var(--dur-rail) var(--ease-rail);
+    opacity var(--dur-rail-fade) var(--motion-ease),
+    transform var(--motion-duration-rail) var(--motion-ease);
 }
 
 .account-title {
@@ -1694,7 +1699,7 @@ onBeforeUnmount(() => {
   background: var(--color-fg-subtle);
 }
 
-/* Fixed 4-Icon Utility Bar: [0: 一起听, 1: 听歌统计, 2: 设置, 3: 收起/展开] — Flat */
+/* Fixed 4-Icon Utility Bar: [0: 一起听, 1: 听歌统计, 2: 设置, 3: 收起/展开] — GPU Composited */
 .rail-utility-bar {
   position: relative;
   width: 100%;
@@ -1702,28 +1707,30 @@ onBeforeUnmount(() => {
   border-radius: var(--radius-sm);
   background: var(--surface-subtle);
   overflow: hidden;
-  transition:
-    height var(--dur-rail) var(--ease-rail),
-    border-radius var(--dur-rail) var(--ease-rail),
-    background-color var(--dur-rail) var(--ease-rail);
+  contain: layout style paint;
+  transition: height var(--motion-duration-rail) var(--motion-ease);
 }
 
 .rail-utility-indicator {
   position: absolute;
   top: 4px;
   left: 4px;
-  width: calc((100% - 20px) / 4);
-  height: 34px;
+  width: var(--u-btn-w);
+  height: var(--u-btn-h);
   border-radius: 6px;
   background: var(--surface-active);
   pointer-events: none;
   z-index: 0;
   opacity: 0;
-  transform: translateX(calc(var(--active-idx, 0) * (100% + 4px)));
+  transform: translate3d(
+    calc(var(--active-idx, 0) * var(--u-slot-w) + var(--u-offset-x)),
+    0,
+    0
+  );
+  will-change: transform, opacity;
   transition:
-    transform var(--dur-rail) var(--ease-rail),
-    opacity var(--dur-fast) var(--ease-standard),
-    width var(--dur-rail) var(--ease-rail);
+    transform var(--motion-duration-rail) var(--motion-ease),
+    opacity var(--motion-duration-fast) var(--motion-ease);
 }
 
 .rail-utility-indicator.is-visible {
@@ -1733,23 +1740,30 @@ onBeforeUnmount(() => {
 .rail-utility-btn {
   position: absolute;
   top: 4px;
-  left: calc(4px + var(--u-idx, 0) * ((100% - 20px) / 4 + 4px));
-  width: calc((100% - 20px) / 4);
-  height: 34px;
+  left: 4px;
+  width: var(--u-btn-w);
+  height: var(--u-btn-h);
   z-index: 1;
   border-radius: 6px;
   display: inline-grid;
   place-items: center;
   color: var(--utility-fg);
+  transform: translate3d(
+    calc(var(--u-idx, 0) * var(--u-slot-w) + var(--u-offset-x)),
+    0,
+    0
+  );
+  will-change: transform;
   transition:
-    top var(--dur-rail) var(--ease-rail),
-    left var(--dur-rail) var(--ease-rail),
-    width var(--dur-rail) var(--ease-rail),
-    height var(--dur-rail) var(--ease-rail),
-    border-radius var(--dur-rail) var(--ease-rail),
-    background-color var(--dur-fast) var(--ease-standard),
-    color var(--dur-fast) var(--ease-standard),
-    transform var(--dur-fast) var(--ease-standard);
+    transform var(--motion-duration-rail) var(--motion-ease),
+    background-color var(--motion-duration-fast) var(--motion-ease),
+    color var(--motion-duration-fast) var(--motion-ease);
+}
+
+.utility-btn-glyph {
+  display: inline-grid;
+  place-items: center;
+  transition: transform var(--motion-duration-fast) var(--motion-ease);
 }
 
 .rail-utility-btn:hover {
@@ -1757,8 +1771,8 @@ onBeforeUnmount(() => {
   color: var(--utility-fg-hover);
 }
 
-.rail-utility-btn:active {
-  transform: scale(0.98);
+.rail-utility-btn:active .utility-btn-glyph {
+  transform: scale(var(--motion-scale-press));
 }
 
 .rail-utility-btn[aria-current='page'] {
@@ -1773,7 +1787,7 @@ onBeforeUnmount(() => {
 .utility-live-dot {
   position: absolute;
   top: 6px;
-  right: 8px;
+  right: 7px;
   width: 6px;
   height: 6px;
   border-radius: 50%;
@@ -1781,26 +1795,13 @@ onBeforeUnmount(() => {
 }
 
 /* ==================== Collapsed Sidebar Rail State (68px) ==================== */
-.left-rail.is-collapsed {
-  padding: 14px 11px 12px;
-}
-
-.left-rail.is-collapsed .brand-header {
-  padding: 2px 3.5px 14px;
-  gap: 0;
-  margin-bottom: 12px;
-}
-
 .left-rail.is-collapsed .brand-title-wrap {
   opacity: 0;
-  max-width: 0;
-  flex: 0 0 0;
-  transform: translateX(-4px);
+  transform: translate3d(calc(var(--motion-shift-sm) * -1), 0, 0);
   pointer-events: none;
   transition:
-    opacity var(--dur-rail-fade-out) var(--ease-rail),
-    max-width var(--dur-rail) var(--ease-rail),
-    transform var(--dur-rail) var(--ease-rail);
+    opacity var(--dur-rail-fade-out) var(--motion-ease),
+    transform var(--motion-duration-rail) var(--motion-ease);
 }
 
 .left-rail.is-collapsed .rail-scroll-area {
@@ -1810,69 +1811,45 @@ onBeforeUnmount(() => {
 
 .left-rail.is-collapsed .rail-expanded-content {
   opacity: 0;
-  transform: translateX(-4px);
+  transform: translate3d(calc(var(--motion-shift-sm) * -1), 0, 0);
   visibility: hidden;
   pointer-events: none;
   transition:
-    opacity var(--dur-rail-fade-out) var(--ease-rail),
-    transform var(--dur-rail) var(--ease-rail),
+    opacity var(--dur-rail-fade-out) var(--motion-ease),
+    transform var(--motion-duration-rail) var(--motion-ease),
     visibility 0s linear var(--dur-rail-fade-out);
 }
 
 .left-rail.is-collapsed .rail-compact-nav {
   opacity: 1;
-  transform: translateX(0);
+  transform: translate3d(0, 0, 0);
   visibility: visible;
   pointer-events: auto;
   transition:
-    opacity var(--dur-rail-fade) var(--ease-rail),
-    transform var(--dur-rail) var(--ease-rail),
+    opacity var(--dur-rail-fade) var(--motion-ease),
+    transform var(--motion-duration-rail) var(--motion-ease),
     visibility 0s linear 0s;
-}
-
-.left-rail.is-collapsed .rail-bottom {
-  gap: 8px;
-}
-
-.left-rail.is-collapsed .account-card {
-  height: 44px;
-  padding: 5px 5.5px;
-  gap: 0;
-  border-radius: var(--radius-sm);
 }
 
 .left-rail.is-collapsed .account-meta {
   opacity: 0;
-  max-width: 0;
-  flex: 0 0 0;
-  transform: translateX(-4px);
+  transform: translate3d(calc(var(--motion-shift-sm) * -1), 0, 0);
   pointer-events: none;
   transition:
-    opacity var(--dur-rail-fade-out) var(--ease-rail),
-    max-width var(--dur-rail) var(--ease-rail),
-    transform var(--dur-rail) var(--ease-rail);
+    opacity var(--dur-rail-fade-out) var(--motion-ease),
+    transform var(--motion-duration-rail) var(--motion-ease);
 }
 
 .left-rail.is-collapsed .rail-utility-bar {
   height: 168px;
-  border-radius: var(--radius-sm);
 }
 
 .left-rail.is-collapsed .rail-utility-indicator {
-  opacity: 0;
+  transform: translate3d(-1px, calc(var(--active-idx, 0) * 40px), 0);
 }
 
 .left-rail.is-collapsed .rail-utility-btn {
-  top: calc(4px + var(--u-idx, 0) * 40px);
-  left: 3px;
-  width: calc(100% - 6px);
-  height: 36px;
-  border-radius: 6px;
-}
-
-.left-rail.is-collapsed .rail-utility-btn[aria-current='page'] {
-  background: var(--surface-active);
-  color: var(--utility-fg-active);
+  transform: translate3d(-1px, calc(var(--u-idx, 0) * 40px), 0);
 }
 
 /* Short window (e.g. 600px minHeight): tighten compact nav spacing and unify scrolling

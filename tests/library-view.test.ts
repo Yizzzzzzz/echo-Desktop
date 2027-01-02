@@ -51,7 +51,7 @@ test('QQ displays favorites when created fails, warns on partial load and clears
   reply({ v_custom_fav: [{ disstid: 11, name: '保留收藏' }] })
   expect(await sync()).toMatchObject([{ kind: 'favorite', id: '11' }])
   const html = await render('qq')
-  expect(html).toMatch(/自建歌单.*GetPlaylistByUin.*HTTP 403/)
+  expect(html).toMatch(/歌单加载失败，.*GetPlaylistByUin.*HTTP 403/)
   expect(html).toContain('保留收藏')
   expect(html).toContain('重试')
   expect(html).not.toContain('platform-login')
@@ -79,7 +79,7 @@ test('QQ reports both failures, suppresses false empty state and keeps the last 
   }
   await failBoth()
   const html = await render('qq')
-  expect(html).toMatch(/自建歌单.*GetPlaylistByUin.*JSON.*收藏歌单.*GetPlaylistFavInfo.*req.code=1001/)
+  expect(html).toMatch(/歌单加载失败，.*GetPlaylistByUin.*JSON.*收藏歌单.*GetPlaylistFavInfo.*req.code=1001/)
   expect(html).not.toContain('该账号暂无')
   reply({ list: [{ tid: 77, name: '有效的旧列表' }] })
   reply({ total: 0 })
@@ -101,35 +101,116 @@ test('replacing a QQ account cannot expose the previous list when both new reque
   expect(html).not.toContain('上一账号')
 })
 
-test('QQ sections do not mix created, favorite and liked playlists', async () => {
+test('QQ groups created and liked playlists separately from favorites', async () => {
   reply({ list: [{ tid: 11, name: '自己的歌单' }, { dirid: 201, name: '红心列表' }] })
   reply({ list: [{ tid: 22, name: '别人的歌单' }] })
   await sync()
-  const created = await render('qq')
-  expect(created).toContain('自己的歌单')
-  expect(created).not.toMatch(/别人的歌单|红心列表|>专辑</)
+  for (const section of [undefined, 'created', 'liked'] as const) {
+    const html = await render('qq', section)
+    expect(html).toMatch(/aria-selected="true"[^>]*>歌单<\/button>/)
+    expect(html).toContain('自己的歌单')
+    expect(html).toMatch(/红心列表<\/span>\s*<span class="badge row-kind-badge badge-danger"[^>]*>\s*QQ音乐喜欢/)
+    expect(html.indexOf('红心列表')).toBeLessThan(html.indexOf('自己的歌单'))
+    expect(html).not.toMatch(/别人的歌单|>专辑</)
+  }
   const saved = await render('qq', 'favorite')
+  expect(saved).toMatch(/aria-selected="true"[^>]*>收藏<\/button>/)
   expect(saved).toContain('别人的歌单')
-  expect(saved).not.toMatch(/自己的歌单|红心列表/)
-  const liked = await render('qq', 'liked')
-  expect(liked).toContain('红心列表')
-  expect(liked).toContain('QQ音乐喜欢')
-  expect(liked).not.toMatch(/自己的歌单|别人的歌单/)
+  expect(saved).not.toMatch(/自己的歌单|红心列表|QQ音乐喜欢/)
 })
 
+test('QQ selects playlists when only likes sync and honors old liked routes even with only favorites', async () => {
+  reply({ list: [{ dirid: 201, name: '红心列表' }] })
+  fetch.mockResolvedValueOnce(new Response('', { status: 503 }))
+  await sync()
+  const html = await render('qq')
+  expect(html).toMatch(/aria-selected="true"[^>]*>歌单<\/button>/)
+  expect(html).toContain('红心列表')
+  expect(html).toContain('QQ音乐喜欢')
+
+  fetch.mockResolvedValueOnce(new Response('', { status: 403 }))
+  reply({ list: [{ tid: 22, name: '别人的歌单' }] })
+  await sync()
+  const legacy = await render('qq', 'liked')
+  expect(legacy).toMatch(/aria-selected="true"[^>]*>歌单<\/button>/)
+  expect(legacy).not.toContain('别人的歌单')
+})
+
+function sectionLabels(html: string) {
+  const tabs = html.slice(html.indexOf('aria-label="内容类型"'), html.indexOf('class="kind-actions"'))
+  return [...tabs.matchAll(/>([^<>]+)<\/button>/g)].map(m => m[1].trim())
+}
+
 test('platform tabs follow the available account resources', async () => {
-  for (const platform of ['netease', 'kugou', 'bilibili', 'ximalaya'] as const) {
+  for (const platform of ['netease', 'qq', 'kugou', 'bilibili', 'ximalaya'] as const) {
     appStore.accounts[platform] = { platform, cookie: 'test' }
     const html = await render(platform)
-    const tabs = html.slice(html.indexOf('aria-label="内容类型"'), html.indexOf('class="kind-actions"'))
     const expected = {
-      netease: ['自建', '收藏', '喜欢', '专辑', '关注歌手', '云盘'],
-      kugou: ['自建', '收藏', '喜欢'],
+      netease: ['歌单', '收藏', '专辑', '关注歌手', '云盘'],
+      qq: ['歌单', '收藏'],
+      kugou: ['歌单', '收藏'],
       bilibili: ['自建收藏夹', '收藏', '稍后再看'],
       ximalaya: ['订阅', '收藏', '关注', '历史', '自建专辑'],
     }
-    expect([...tabs.matchAll(/>([^<>]+)<\/button>/g)].map(m => m[1].trim())).toEqual(expected[platform])
+    expect(sectionLabels(html)).toEqual(expected[platform])
   }
+  appStore.syncedPlaylists.kugou = {
+    items: [{ platform: 'kugou', id: '1', title: '其他列表', kind: 'other' }],
+    loading: false, error: '', syncedAt: 1,
+  }
+  expect(sectionLabels(await render('kugou'))).toEqual(['歌单', '收藏', '其他'])
+  for (const platform of ['netease', 'kugou'] as const) {
+    appStore.syncedPlaylists[platform] = {
+      items: [
+        { platform, id: '1', title: '自己的歌单', kind: 'created' },
+        { platform, id: '2', title: '红心列表', kind: 'liked' },
+        { platform, id: '3', title: '第二个歌单', kind: 'created' },
+      ],
+      loading: false, error: '', syncedAt: 1,
+    }
+    const legacy = await render(platform, 'liked')
+    expect(legacy).toMatch(/aria-selected="true"[^>]*>歌单<\/button>/)
+    expect(legacy).toContain('红心列表')
+    expect(legacy.indexOf('红心列表')).toBeLessThan(legacy.indexOf('自己的歌单'))
+    expect(legacy.indexOf('自己的歌单')).toBeLessThan(legacy.indexOf('第二个歌单'))
+  }
+})
+
+test('local and favorites show only their own content sections', async () => {
+  appStore.history = [{ name: 'library', tab: 'local' }]
+  expect(sectionLabels(await renderToString(createSSRApp(LibraryView)))).toEqual(['歌单'])
+  appStore.history = [{ name: 'library', tab: 'favorites' }]
+  expect(sectionLabels(await renderToString(createSSRApp(LibraryView)))).toEqual(['歌单', '专辑'])
+})
+
+test('Bilibili and Ximalaya fall back from liked without merging likes into created', async () => {
+  for (const platform of ['bilibili', 'ximalaya'] as const) {
+    appStore.accounts[platform] = { platform, cookie: 'test' }
+    appStore.syncedPlaylists[platform] = {
+      items: [
+        { platform, id: '1', title: '红心列表', kind: 'liked' },
+        { platform, id: '2', title: '我的作品', kind: 'created' },
+        { platform, id: '3', title: '关注作品', kind: 'favorite' },
+      ],
+      loading: false, error: '', syncedAt: 1,
+    }
+    const fallback = await render(platform, 'liked')
+    expect(fallback).toMatch(platform === 'bilibili'
+      ? /aria-selected="true"[^>]*>自建收藏夹<\/button>/
+      : /aria-selected="true"[^>]*>订阅<\/button>/)
+    expect(fallback).not.toContain('红心列表')
+    const created = await render(platform, 'created')
+    expect(created).toContain('我的作品')
+    expect(created).not.toContain('红心列表')
+  }
+})
+
+test('created platform playlists show the playlist badge', async () => {
+  appStore.history = [{
+    name: 'remote-playlist',
+    playlist: { platform: 'qq', id: '11', title: '自己的歌单', syncedKind: 'created' },
+  }]
+  expect(await renderToString(createSSRApp(PlaylistView))).toContain('平台歌单')
 })
 
 const song: Track = { platform: 'bilibili', id: 'a', platformId: 'BV1', title: '测试歌曲', artist: '歌手' }

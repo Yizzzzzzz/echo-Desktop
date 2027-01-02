@@ -152,7 +152,7 @@ watch(() => props.track?.id, reset);
   height: var(--thickness);
   border-radius: 99px;
   background: var(--unplayed, var(--idle));
-  transition: height var(--dur-fast) ease;
+  transition: height var(--motion-duration-fast) var(--motion-ease);
   overflow: hidden;
 }
 .mood-track.swell { height: calc(var(--thickness) + 6.4px); }
@@ -182,7 +182,9 @@ watch(() => props.track?.id, reset);
   background: var(--accent);
   transform: translateX(-50%);
   opacity: 0;
-  transition: opacity var(--dur-fast), height var(--dur-fast);
+  transition:
+    opacity var(--motion-duration-fast) var(--motion-ease),
+    height var(--motion-duration-fast) var(--motion-ease);
   pointer-events: none;
 }
 .mood-progress:is(:hover, :focus-visible, .dragging) .mood-thumb { opacity: 1; }

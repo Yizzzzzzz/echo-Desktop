@@ -18,6 +18,7 @@ import {
   sendLanTogetherControl,
   showToast,
 } from '../state/appStore';
+import { confirmDialog } from '../state/dialog';
 import { formatTime, getPlatformLabel } from '../utils/format';
 import CoverImage from '../components/CoverImage.vue';
 import Icons from '../components/Icons.vue';
@@ -148,8 +149,16 @@ async function copyInvite(): Promise<void> {
   }
 }
 
-function handleLeaveRoom(): void {
-  if (window.confirm(`确定要退出云端一起听房间 ${appStore.together.room} 吗？`)) {
+async function handleLeaveRoom(): Promise<void> {
+  const room = appStore.together.room;
+  const confirmed = await confirmDialog({
+    title: '退出云端房间',
+    message: `确定要退出云端一起听房间 ${room} 吗？`,
+    confirmText: '退出房间',
+    cancelText: '取消',
+    tone: 'danger',
+  });
+  if (confirmed) {
     disconnectTogetherRoom(false);
   }
 }
@@ -174,8 +183,15 @@ function handleJoinLanManual(): void {
   });
 }
 
-function handleLeaveLan(): void {
-  if (window.confirm('确定要退出当前局域网一起听房间吗？')) {
+async function handleLeaveLan(): Promise<void> {
+  const confirmed = await confirmDialog({
+    title: '退出局域网房间',
+    message: '确定要退出当前局域网一起听房间吗？',
+    confirmText: '退出房间',
+    cancelText: '取消',
+    tone: 'danger',
+  });
+  if (confirmed) {
     disconnectLanTogetherRoom(false);
   }
 }

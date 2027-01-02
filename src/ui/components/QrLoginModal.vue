@@ -16,6 +16,7 @@ import {
   savePlatformAccount,
   showToast,
 } from '../state/appStore';
+import { confirmDialog } from '../state/dialog';
 import {
   getPlatformColor,
   getPlatformLabel,
@@ -265,10 +266,17 @@ async function handleRefreshCurrentProfile(): Promise<void> {
   await refreshPlatformAccountProfile(activePlatform.value);
 }
 
-function handleLogoutCurrent(): void {
+async function handleLogoutCurrent(): Promise<void> {
   if (!activePlatform.value) return;
   const p = activePlatform.value;
-  if (window.confirm(`确定要退出${getPlatformLabel(p)}账号并清除本地凭据吗？`)) {
+  const confirmed = await confirmDialog({
+    title: '退出平台账号',
+    message: `确定要退出${getPlatformLabel(p)}账号并清除本地凭据吗？`,
+    confirmText: '退出登录',
+    cancelText: '取消',
+    tone: 'danger',
+  });
+  if (confirmed) {
     logoutPlatformAccount(p);
     forceRescan.value = false;
     successWarning.value = '';
@@ -327,8 +335,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Transition name="modal-fade">
-    <div v-if="activePlatform" class="modal-backdrop" @click.self="closeModal">
+  <Teleport to="body">
+    <Transition name="motion-modal">
+      <div v-if="activePlatform" class="modal-backdrop" @click.self="closeModal">
       <div class="modal-panel qr-modal" role="dialog" aria-modal="true" aria-labelledby="qrModalTitle">
         <div class="modal-header">
           <div>
@@ -508,10 +517,11 @@ onBeforeUnmount(() => {
             </button>
             <button type="button" class="btn btn-outline btn-sm" @click="closeModal">完成</button>
           </div>
+          </div>
         </div>
       </div>
-    </div>
-  </Transition>
+    </Transition>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -753,16 +763,5 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-}
-
-.modal-fade-enter-active {
-  transition: opacity var(--dur-medium) var(--ease-emphasized-decel);
-}
-.modal-fade-leave-active {
-  transition: opacity var(--dur-exit) var(--ease-emphasized-accel);
-}
-.modal-fade-enter-from,
-.modal-fade-leave-to {
-  opacity: 0;
 }
 </style>

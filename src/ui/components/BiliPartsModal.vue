@@ -52,8 +52,8 @@ watch(
 </script>
 
 <template>
-  <div v-if="appStore.biliPartsModal" class="modal-backdrop" @click.self="closeModal">
-    <div class="modal-panel" role="dialog" aria-modal="true" aria-label="B站视频分P列表">
+  <div v-if="appStore.biliPartsModal" class="modal-backdrop motion-backdrop-in" @click.self="closeModal">
+    <div class="modal-panel motion-panel-in" role="dialog" aria-modal="true" aria-label="B站视频分P列表">
       <div class="modal-header">
         <div class="min-w-0">
           <h3 class="modal-title ellipsis">{{ appStore.biliPartsModal.title }}</h3>

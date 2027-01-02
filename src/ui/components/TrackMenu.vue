@@ -90,7 +90,8 @@ onBeforeUnmount(close);
   border-radius: var(--radius-md);
   background: var(--color-card);
   color: var(--color-fg);
-  box-shadow: 0 6px 20px #0002;
+  box-shadow: var(--shadow-dropdown);
+  animation: motionPopIn var(--motion-duration-fast) var(--motion-ease) both;
 }
 .track-menu button {
   display: flex;
@@ -100,6 +101,7 @@ onBeforeUnmount(close);
   padding: 9px;
   border-radius: var(--radius-sm);
   font-size: 13px;
+  transition: background-color var(--motion-duration-fast) var(--motion-ease);
 }
 .track-menu button:hover:not(:disabled) { background: var(--surface-hover); }
 .remove { color: var(--color-destructive); }

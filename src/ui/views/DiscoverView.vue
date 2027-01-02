@@ -825,19 +825,26 @@ onMounted(() => {
   font-weight: 600;
 }
 
-.tag-swap-enter-active,
+.tag-swap-enter-active {
+  transition:
+    opacity var(--motion-duration-fast) var(--motion-ease),
+    transform var(--motion-duration-fast) var(--motion-ease);
+}
+
 .tag-swap-leave-active {
-  transition: opacity 150ms var(--ease-standard), transform 150ms var(--ease-standard);
+  transition:
+    opacity var(--motion-duration-fast) var(--motion-ease-exit),
+    transform var(--motion-duration-fast) var(--motion-ease-exit);
 }
 
 .tag-swap-enter-from {
   opacity: 0;
-  transform: translateY(4px);
+  transform: translate3d(0, var(--motion-shift-sm), 0);
 }
 
 .tag-swap-leave-to {
   opacity: 0;
-  transform: translateY(-4px);
+  transform: translate3d(0, calc(var(--motion-shift-sm) * -1), 0);
 }
 
 .section-meta-bar {
@@ -896,7 +903,7 @@ onMounted(() => {
   height: 100%;
   object-fit: cover;
   display: block;
-  transition: transform 260ms var(--ease-emphasized-decel);
+  transition: transform var(--motion-duration) var(--motion-ease);
 }
 
 .cover-card:hover .cover-art-img {

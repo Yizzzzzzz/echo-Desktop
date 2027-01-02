@@ -104,7 +104,9 @@ button {
   border-radius: 6px;
   color: var(--text-secondary, #d6d9df);
   background: transparent;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition:
+    background-color var(--motion-duration-fast) var(--motion-ease),
+    color var(--motion-duration-fast) var(--motion-ease);
 }
 
 button:hover {

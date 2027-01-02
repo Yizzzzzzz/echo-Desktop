@@ -93,6 +93,9 @@ import Icons from './Icons.vue';
   color: var(--color-fg-muted);
   padding: 2px;
   border-radius: 6px;
+  transition:
+    background-color var(--motion-duration-fast) var(--motion-ease),
+    color var(--motion-duration-fast) var(--motion-ease);
 }
 
 .toast-close:hover {
@@ -102,19 +105,19 @@ import Icons from './Icons.vue';
 
 .toast-enter-active {
   transition:
-    opacity var(--dur-medium) var(--ease-emphasized-decel),
-    transform var(--dur-medium) var(--ease-emphasized-decel);
+    opacity var(--motion-duration) var(--motion-ease),
+    transform var(--motion-duration) var(--motion-ease);
 }
 
 .toast-leave-active {
   transition:
-    opacity var(--dur-exit) var(--ease-emphasized-accel),
-    transform var(--dur-exit) var(--ease-emphasized-accel);
+    opacity var(--motion-duration-exit) var(--motion-ease-exit),
+    transform var(--motion-duration-exit) var(--motion-ease-exit);
 }
 
 .toast-enter-from,
 .toast-leave-to {
   opacity: 0;
-  transform: translateY(12px) scale(0.96);
+  transform: translate3d(0, var(--motion-shift-md), 0) scale(var(--motion-scale-enter));
 }
 </style>

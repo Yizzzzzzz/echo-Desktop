@@ -34,6 +34,7 @@ import {
   togglePinPlaylist,
   trackKey,
 } from '../state/appStore';
+import { confirmDialog } from '../state/dialog';
 import {
   formatTime,
   getPlatformLabel,
@@ -98,7 +99,7 @@ const syncedKindBadge = computed(() => {
   const k = remoteRef.value?.syncedKind;
   if (!k) return '';
   if (k === 'liked') return '平台喜欢';
-  if (k === 'created') return '平台自建';
+  if (k === 'created') return '平台歌单';
   if (k === 'favorite') return '';
   return '平台同步';
 });
@@ -312,10 +313,18 @@ function commitRename(): void {
   renaming.value = false;
 }
 
-function handleDeletePlaylist(): void {
-  if (!localPlaylist.value) return;
-  if (window.confirm(`确定要删除歌单「${localPlaylist.value.name}」吗？`)) {
-    deleteLocalPlaylist(localPlaylist.value.id);
+async function handleDeletePlaylist(): Promise<void> {
+  const pl = localPlaylist.value;
+  if (!pl) return;
+  const confirmed = await confirmDialog({
+    title: '删除本地歌单',
+    message: `确定要删除歌单「${pl.name}」吗？此操作不可恢复。`,
+    confirmText: '删除歌单',
+    cancelText: '取消',
+    tone: 'danger',
+  });
+  if (confirmed) {
+    deleteLocalPlaylist(pl.id);
   }
 }
 

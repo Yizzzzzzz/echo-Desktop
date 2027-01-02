@@ -46,6 +46,7 @@ import {
   type LibrarySection,
   type RemotePlaylistRef,
 } from '../state/appStore';
+import { confirmDialog } from '../state/dialog';
 import {
   formatDurationChinese,
   formatTime,
@@ -224,7 +225,7 @@ const activePlatformBucket = computed(() =>
 );
 
 const sectionLabels: Record<LibrarySection, string> = {
-  playlist: '歌单', album: '专辑', created: '自建', liked: '喜欢', favorite: '收藏', other: '其他',
+  playlist: '歌单', album: '专辑', created: '歌单', liked: '喜欢', favorite: '收藏', other: '其他',
   'netease-cloud': '云盘', 'netease-artists': '关注歌手', 'netease-albums': '专辑',
   'bili-watchlater': '稍后再看', 'xm-liked': '收藏', 'xm-following': '关注', 'xm-resume': '历史',
 };
@@ -232,10 +233,10 @@ const sectionLabels: Record<LibrarySection, string> = {
 const sections = computed<LibrarySection[]>(() => {
   const items = activePlatformBucket.value?.items ?? [];
   switch (activePlatformId.value) {
-    case 'netease': return ['created', 'favorite', 'liked', 'netease-albums', 'netease-artists', 'netease-cloud'];
-    case 'qq': return ['created', 'favorite', 'liked'];
+    case 'netease': return ['created', 'favorite', 'netease-albums', 'netease-artists', 'netease-cloud'];
+    case 'qq': return ['created', 'favorite'];
     case 'kugou': return items.some(p => p.kind === 'other')
-      ? ['created', 'favorite', 'liked', 'other'] : ['created', 'favorite', 'liked'];
+      ? ['created', 'favorite', 'other'] : ['created', 'favorite'];
     case 'bilibili': return ['created', 'favorite', 'bili-watchlater'];
     case 'ximalaya': return ['favorite', 'xm-liked', 'xm-following', 'xm-resume', 'created'];
     default: return activeCategory.value === 'favorites' ? ['playlist', 'album'] : ['playlist'];
@@ -251,16 +252,25 @@ function sectionLabel(key: LibrarySection) {
   return sectionLabels[key];
 }
 
+function displaySection(section: LibrarySection): LibrarySection {
+  const platform = activePlatformId.value;
+  if (section === 'liked' && (platform === 'netease' || platform === 'qq' || platform === 'kugou')) {
+    return 'created';
+  }
+  return section;
+}
+
 const contentKind = computed<LibrarySection>({
   get() {
     const r = currentRoute();
     if (r.name === 'library') {
-      if (r.section && sections.value.includes(r.section)) return r.section;
+      const section = r.section && displaySection(r.section);
+      if (section && sections.value.includes(section)) return section;
       if (r.tab === 'ximalaya') return 'xm-resume';
     }
     const items = activePlatformBucket.value?.items;
     // A partial QQ sync can return only favorites or likes.
-    return sections.value.find(key => items?.some(item => item.kind === key)) ?? sections.value[0];
+    return sections.value.find(key => items?.some(item => displaySection(item.kind) === key)) ?? sections.value[0];
   },
   set(section) { replaceCurrentRoute({ name: 'library', tab: activeCategory.value, section }); },
 });
@@ -274,9 +284,15 @@ const specialPanel = computed(() => {
     default: return null;
   }
 });
-const filteredPlatformItems = computed(() => (activePlatformBucket.value?.items ?? []).filter(item =>
-  item.kind === contentKind.value && item.title.toLowerCase().includes(normalizedQuery.value),
-));
+const filteredPlatformItems = computed(() => {
+  const items = (activePlatformBucket.value?.items ?? []).filter(item =>
+    displaySection(item.kind) === contentKind.value && item.title.toLowerCase().includes(normalizedQuery.value),
+  );
+  if (contentKind.value === 'created' && displaySection('liked') === 'created') {
+    items.sort((a, b) => Number(b.kind === 'liked') - Number(a.kind === 'liked'));
+  }
+  return items;
+});
 const filteredAlbums = computed(() => albumState.items.filter(item =>
   item.title.toLowerCase().includes(normalizedQuery.value),
 ));
@@ -413,8 +429,15 @@ function locateInRecent(): void {
   }
 }
 
-function confirmDeletePlaylist(id: string, name: string): void {
-  if (window.confirm(`确定要删除本地歌单「${name}」吗？此操作不可恢复。`)) {
+async function confirmDeletePlaylist(id: string, name: string): Promise<void> {
+  const confirmed = await confirmDialog({
+    title: '删除本地歌单',
+    message: `确定要删除本地歌单「${name}」吗？此操作不可恢复。`,
+    confirmText: '删除歌单',
+    cancelText: '取消',
+    tone: 'danger',
+  });
+  if (confirmed) {
     deleteLocalPlaylist(id);
   }
 }

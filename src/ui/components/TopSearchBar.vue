@@ -826,14 +826,22 @@ onBeforeUnmount(() => {
 .topbar::before {
   content: '';
   position: absolute;
-  inset: 0 0 -15px;
+  inset: 0 0 -12px;
   pointer-events: none;
   z-index: -1;
-  background-color: color-mix(in srgb, var(--color-bg) 56%, transparent);
-  -webkit-backdrop-filter: blur(20px);
-  backdrop-filter: blur(20px);
-  -webkit-mask-image: linear-gradient(black calc(100% - 27px), transparent);
-  mask-image: linear-gradient(black calc(100% - 27px), transparent);
+  background-color: color-mix(in srgb, var(--color-bg) 62%, transparent);
+  -webkit-backdrop-filter: blur(var(--blur-chrome));
+  backdrop-filter: blur(var(--blur-chrome));
+  -webkit-mask-image: linear-gradient(black calc(100% - 22px), transparent);
+  mask-image: linear-gradient(black calc(100% - 22px), transparent);
+  transform: translateZ(0);
+}
+
+/* Degrade blur during sidebar rail resize to avoid per-frame backdrop repaint jank */
+:global(.echo-shell.is-rail-animating .topbar::before) {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background-color: color-mix(in srgb, var(--color-bg) 92%, transparent);
 }
 
 .topbar-left,
@@ -1315,20 +1323,20 @@ onBeforeUnmount(() => {
 /* Dropdown Transition */
 .dropdown-enter-active {
   transition:
-    opacity var(--dur-medium) var(--ease-emphasized-decel),
-    transform var(--dur-medium) var(--ease-emphasized-decel);
+    opacity var(--motion-duration) var(--motion-ease),
+    transform var(--motion-duration) var(--motion-ease);
 }
 
 .dropdown-leave-active {
   transition:
-    opacity var(--dur-exit) var(--ease-emphasized-accel),
-    transform var(--dur-exit) var(--ease-emphasized-accel);
+    opacity var(--motion-duration-exit) var(--motion-ease-exit),
+    transform var(--motion-duration-exit) var(--motion-ease-exit);
 }
 
 .dropdown-enter-from,
 .dropdown-leave-to {
   opacity: 0;
-  transform: translateY(-4px);
+  transform: translate3d(0, calc(var(--motion-shift-sm) * -1), 0) scale(0.985);
 }
 
 @media (max-width: 1080px) {

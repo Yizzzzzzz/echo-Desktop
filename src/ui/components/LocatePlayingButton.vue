@@ -53,14 +53,21 @@ const emit = defineEmits<{
   border-color: transparent;
 }
 
-.fade-scale-enter-active,
+.fade-scale-enter-active {
+  transition:
+    opacity var(--motion-duration-fast) var(--motion-ease),
+    transform var(--motion-duration-fast) var(--motion-ease);
+}
+
 .fade-scale-leave-active {
-  transition: opacity var(--dur-fast) var(--ease-standard), transform var(--dur-fast) var(--ease-standard);
+  transition:
+    opacity var(--motion-duration-fast) var(--motion-ease-exit),
+    transform var(--motion-duration-fast) var(--motion-ease-exit);
 }
 
 .fade-scale-enter-from,
 .fade-scale-leave-to {
   opacity: 0;
-  transform: scale(0.84);
+  transform: scale(0.9);
 }
 </style>
